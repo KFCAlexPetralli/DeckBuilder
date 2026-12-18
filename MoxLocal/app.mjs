@@ -16,6 +16,9 @@ let state;
 let view = 'List';
 let board = 'main';
 let grouping = 'Type';
+let cardSort = 'name';
+const combatStats = new Map();
+let loadingCombatStats = false;
 let tagFilter = '';
 let hand = null;
 let searchController;
@@ -277,6 +280,56 @@ function updateDeck(change) {
   render();
 }
 
+function compareBoardCards(a, b) {
+  const byName = () => a.card.name.localeCompare(b.card.name);
+  if (cardSort === 'name') return byName();
+  const readValue = ({ card }) => {
+    const value = card[cardSort] === undefined ? combatStats.get(card.id)?.[cardSort] : card[cardSort];
+    if (value == null || value === '') return null;
+    const numeric = Number(value);
+    return Number.isFinite(numeric) ? numeric : null;
+  };
+  const left = readValue(a);
+  const right = readValue(b);
+  if (left === right) return byName();
+  if (left === null) return 1;
+  if (right === null) return -1;
+  return cardSort === 'value' ? left - right : right - left;
+}
+
+function sortingByCombatStat() {
+  return cardSort === 'power' || cardSort === 'toughness';
+}
+
+async function loadCombatStats(entries, status) {
+  if (!sortingByCombatStat()) return;
+  const ids = new Set(entries.filter(({ card }) => card[cardSort] === undefined && !combatStats.has(card.id))
+    .map(({ card }) => card.id));
+  if (!ids.size) return;
+  status.textContent = 'Loading card stats…';
+  if (loadingCombatStats) return;
+  loadingCombatStats = true;
+  try {
+    const rows = [...ids].map(id => ({ identifier: { id } }));
+    const { matches } = await resolveList(rows, AbortSignal.timeout(20_000));
+    for (const { identifier } of rows) {
+      const card = matches.get(identifierKey(identifier));
+      combatStats.set(identifier.id, { power: card?.power ?? null, toughness: card?.toughness ?? null });
+    }
+  } catch {
+    const currentStatus = byId('sort-status');
+    if (currentStatus && sortingByCombatStat()) currentStatus.textContent = 'Could not load some card stats.';
+    return;
+  } finally {
+    loadingCombatStats = false;
+  }
+  if (byId('shell').hidden || !['List', 'Visual'].includes(view) || !sortingByCombatStat()) return;
+  const focus = document.activeElement?.id === 'board-sort';
+  const deck = currentDeck();
+  renderBoard(deck, summarize(deck));
+  if (focus) byId('board-sort')?.focus();
+}
+
 function renderBoard(deck, summary) {
   thumbnailLoads?.abort();
   thumbnailLoads = new AbortController();
@@ -292,14 +345,22 @@ function renderBoard(deck, summary) {
     return control;
   }));
   const groupsSelect = element('select', { 'aria-label': 'Group cards by' },
-    selectOptions([['Type', 'Group by type'], ['Mana value', 'Group by mana'], ['None', 'Sort by name']], grouping));
+    selectOptions([['Type', 'Group by type'], ['Mana value', 'Group by mana'], ['None', 'No grouping']], grouping));
   groupsSelect.addEventListener('change', () => {
     grouping = groupsSelect.value;
     renderBoard(deck, summary);
-    byId('deck-pane').querySelector('select').focus();
+    byId('deck-pane').querySelector('[aria-label="Group cards by"]').focus();
   });
-  const zoneEntries = deck.entries.filter(entry => entry.board === board)
-    .sort((a, b) => a.card.name.localeCompare(b.card.name));
+  const sortSelect = element('select', { id: 'board-sort', 'aria-label': 'Sort by' }, selectOptions([
+    ['name', 'Alphabetical'], ['value', 'Mana value'], ['power', 'Power'],
+    ['toughness', 'Toughness'], ['eur', 'Price (EUR)'],
+  ], cardSort));
+  sortSelect.addEventListener('change', () => {
+    cardSort = sortSelect.value;
+    renderBoard(deck, summary);
+    byId('board-sort').focus();
+  });
+  const zoneEntries = deck.entries.filter(entry => entry.board === board);
   const tags = normalizeTags(zoneEntries.flatMap(entry => entry.tags ?? [])).sort((a, b) => a.localeCompare(b));
   if (!tags.some(tag => tag.toLowerCase() === tagFilter)) tagFilter = '';
   const entries = tagFilter
@@ -313,8 +374,11 @@ function renderBoard(deck, summary) {
     byId('deck-pane').querySelector('[aria-label="Filter cards by tag"]').focus();
   });
   const pane = byId('deck-pane');
+  const sortStatus = element('span', { id: 'sort-status', class: 'muted', role: 'status' });
   pane.replaceChildren(element('div', { class: 'pane-tools' }, zones,
-    entries.length ? groupsSelect : null, tags.length ? tagSelect : null));
+    entries.length ? element('div', { class: 'board-order-controls' }, groupsSelect,
+      element('label', { class: 'filter-label' }, 'Sort by', sortSelect),
+      tags.length ? tagSelect : null, sortStatus) : null));
   if (!entries.length) {
     const addLabel = 'Find cards for ' + BOARDS[board].toLowerCase();
     pane.append(element('div', { class: 'empty-state' },
@@ -328,7 +392,7 @@ function renderBoard(deck, summary) {
     return;
   }
   const groups = new Map();
-  for (const entry of entries) {
+  for (const entry of [...entries].sort(compareBoardCards)) {
     const label = grouping === 'Type' ? typeGroup(entry.card) : grouping === 'Mana value' ? String(entry.card.value) : 'All cards';
     if (!groups.has(label)) groups.set(label, []);
     groups.get(label).push(entry);
@@ -350,6 +414,7 @@ function renderBoard(deck, summary) {
     pane.append(element('ul', { class: view === 'Visual' ? 'visual-grid board-list' : 'board-list' },
       rows.map(entry => renderEntry(entry, eager.has(entry.id), thumbnails))));
   }
+  loadCombatStats(entries, sortStatus);
 }
 
 function thumbnailLoader(signal) {

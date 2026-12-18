@@ -197,3 +197,6 @@ dialog::backdrop { background: #122019a6; }
   #visual-card-size { width: 105px; accent-color: #325740; }
   .visual-grid { grid-template-columns: repeat(auto-fill, min(100%, var(--visual-card-size, 115px))); }
 }
+
+.board-order-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.board-order-controls label, #sort-status { font-size: 12px; }
