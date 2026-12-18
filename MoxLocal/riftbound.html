@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Riftbound · DeckBuilder</title>
   <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/riftbound.css">
   <script type="module" src="/riftbound.mjs"></script>
 </head>
 <body class="riftbound">
@@ -34,6 +35,7 @@
     </aside>
     <main>
       <header class="cover">
+        <div id="rift-featured" aria-hidden="true"></div>
         <div class="cover-content">
           <span id="rift-profile" class="format-label"></span>
           <h1 id="rift-title">Your Riftbound decks</h1>
@@ -54,7 +56,7 @@
         </div>
         <aside class="finder" aria-labelledby="rift-find-title">
           <div class="finder-head">
-            <h2 id="rift-find-title">Find Riftbound cards</h2>
+            <h2 id="rift-find-title">Card catalog</h2>
             <form id="rift-search" class="rift-search">
               <label class="sr-only" for="rift-query">Card name</label>
               <input id="rift-query" type="search" placeholder="Search card names" maxlength="100">

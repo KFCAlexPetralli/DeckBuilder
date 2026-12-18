@@ -134,10 +134,20 @@ function render() {
   $('rift-decks').replaceChildren(...decks.map(item => button(item.name, () => selectDeck(item.id),
     { class: 'deck-link', 'aria-current': item.id === active ? 'true' : 'false' })));
   $('rift-title').textContent = deck?.name ?? 'Your Riftbound decks';
-  $('rift-count').textContent = deck ? [
-    'Main deck incl. champion ' + (quantity(deck, 'main') + quantity(deck, 'champion')),
-    ...['legend', 'runes', 'battlefields', 'side'].map(key => ZONES[key] + ' ' + quantity(deck, key)),
-  ].join(' · ') : '';
+  const totals = deck ? [
+    ['Main + champion', quantity(deck, 'main') + quantity(deck, 'champion')],
+    ...['legend', 'runes', 'battlefields', 'side'].map(key => [ZONES[key], quantity(deck, key)]),
+  ] : [];
+  $('rift-count').replaceChildren(...totals.map(([label, count]) =>
+    el('span', { class: 'rift-total' }, el('strong', {}, String(count)), ' ', label)));
+  const featured = deck?.entries.find(entry => entry.board === 'legend')?.card ??
+    deck?.entries.find(entry => entry.board === 'champion')?.card;
+  const art = $('rift-featured');
+  if (art.dataset.card !== (featured?.id ?? '')) {
+    art.dataset.card = featured?.id ?? '';
+    const picture = featured && cardImage(featured, 'rift-featured-image');
+    art.replaceChildren(...(picture ? [picture] : []));
+  }
   for (const id of ['rift-rename', 'rift-delete']) $(id).disabled = !deck;
   $('rift-copy').disabled = !deck?.entries.length;
   $('rift-views').replaceChildren(...(deck ? ['List', 'Visual', 'Notes'].map(name =>
@@ -251,12 +261,18 @@ async function search(page = 1) {
     if (controller.signal.aborted) return;
     catalogLoaded = true;
     $('rift-search-status').textContent = data.cards.length ? '' : 'No matching cards.';
-    $('rift-results').replaceChildren(el('ul', { class: 'search-list' },
-      data.cards.map(card => el('li', { class: 'search-row' },
-        cardImage(card, 'rift-search-image') ?? el('span'),
-        el('div', { class: 'row-text' }, button(card.name, () => preview(card), { class: 'card-name' }),
-          el('small', {}, cardDetails(card))),
-        button('+', () => addCard(card), { 'aria-label': 'Add ' + card.name })))));
+    $('rift-results').replaceChildren(el('ul', { class: 'search-list rift-catalog' },
+      data.cards.map(card => {
+        const art = cardImage(card, 'rift-catalog-image');
+        const inspect = button(art ?? el('span', {}, card.name), () => preview(card),
+          { class: 'rift-catalog-preview', 'aria-label': 'Preview ' + card.name });
+        return el('li', { class: 'search-row rift-catalog-card' },
+          inspect,
+          el('div', { class: 'rift-catalog-info' },
+            el('div', { class: 'row-text' }, button(card.name, () => preview(card), { class: 'card-name' }),
+              el('small', {}, cardDetails(card))),
+            button('+', () => addCard(card), { class: 'button rift-add-card', 'aria-label': 'Add ' + card.name })));
+      })));
     if (page > 1) $('rift-pages').append(button('Previous', () => search(page - 1)));
     if (data.pages > 1) $('rift-pages').append(el('span', {}, 'Page ' + page + ' of ' + data.pages));
     if (page < data.pages) $('rift-pages').append(button('Next', () => search(page + 1)));

@@ -30,6 +30,7 @@ STATIC_FILES = {
     "app.mjs": "text/javascript",
     "riftbound.mjs": "text/javascript",
     "riftbound.html": "text/html",
+    "riftbound.css": "text/css",
     "deck.mjs": "text/javascript",
     "library-client.mjs": "text/javascript",
     "style.css": "text/css",
