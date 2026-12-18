@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sign in · DeckBuilder</title>
+  <link rel="icon" href="/mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <main class="startup">
+    <h1>DeckBuilder</h1>
+    <p>Enter your access key to choose a profile.</p>
+    <form class="dialog-form" action="/login" method="post">
+      <label for="key">Access key</label>
+      <input type="password" name="key" id="key" autocomplete="current-password" required autofocus>
+      {% if failed %}<p role="alert">Incorrect access key. Try again.</p>{% endif %}
+      <button class="button primary" type="submit">Sign in</button>
+    </form>
+  </main>
+</body>
+</html>

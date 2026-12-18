@@ -20,7 +20,16 @@ export function includeBackups(profiles) {
       if (!key.startsWith(PREFIX)) continue;
       const profile = readBackup(key)?.profile;
       if (profile && !profiles.some(item => item.id === profile.id)) {
-        profiles.push({ ...profile, restore: true });
+        // A pre-existing custom profile may now have a built-in ID after a reset.
+        const builtIn = profiles.find(item => ['alex', 'kevin', 'guest'].includes(item.id)
+          && item.id === profile.name.toLowerCase());
+        if (builtIn && !readBackup(PREFIX + builtIn.id)) {
+          const backup = readBackup(key);
+          localStorage.setItem(PREFIX + builtIn.id, JSON.stringify({ ...backup, profile: builtIn }));
+          localStorage.removeItem(key);
+        } else {
+          profiles.push({ ...profile, restore: true });
+        }
       }
     }
   } catch {

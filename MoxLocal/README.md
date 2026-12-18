@@ -32,7 +32,7 @@ Decks, notes, and saved card details are stored in the SQLite file `instance/mox
 
 When upgrading, open MoxLocal once from the original browser profile at the same address you previously used. The app imports that browser’s old deck library into SQLite, keeping existing SQLite decks with matching IDs. You can then open the SQLite library from another browser profile on the same machine.
 
-Choose **Default** to open decks saved before profiles were introduced. Use **Create profile** for a separate deck library and **Switch profile** to change libraries. Each browser tab or window keeps its own profile and selected deck. Multiple windows can edit different decks in the same profile. If two windows edit the same deck, the later conflicting save is flagged.
+Alex, Kevin and Guest are built-in profiles. Guest saves decks like the other profiles. Choose **Default** to open decks saved before profiles were introduced. Use **Create profile** for a separate deck library and **Switch profile** to change libraries. Each browser tab or window keeps its own profile and selected deck. Multiple windows can edit different decks in the same profile. If two windows edit the same deck, the later conflicting save is flagged.
 
 The **Visual** view uses small Scryfall thumbnails. Flask starts loading the first thumbnails for the selected section in the background and caches downloaded images in memory. Opening an individual card still shows the larger image.
 
@@ -51,7 +51,7 @@ Push the MoxLocal source files to a GitHub repository and connect it as a Python
 | Build Command | `pip install -r requirements.txt` |
 | Start Command | `gunicorn --bind 0.0.0.0:$PORT 'server:create_app()'` |
 
-In **Environment Variables**, add `MOXLOCAL_ACCESS_KEY` and set its value to a long random password from a password generator. Keep the value in Render and share it privately. Open the HTTPS `onrender.com` URL. At the browser sign-in prompt, enter `moxlocal` as the username and your access key as the password. Profiles organize separate libraries under that shared key. Anyone with the key can open any profile. Change the environment variable and redeploy to rotate the key.
+In **Environment Variables**, add `MOXLOCAL_ACCESS_KEY` and set its value to a long random password from a password generator. Keep the value in Render and share it privately. Open the HTTPS `onrender.com` URL. Enter only your access key on the sign-in page. The server sets a signed, HTTP-only session cookie. Profiles organize separate libraries under that shared key. Anyone with the key can open any profile. Change the environment variable and redeploy to rotate the key.
 
 If startup reports a missing access key, open the service's **Environment** tab, check that `MOXLOCAL_ACCESS_KEY` has a value, and choose **Save and deploy**. Render supplies the public hostname automatically.
 

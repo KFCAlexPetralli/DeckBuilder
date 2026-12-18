@@ -50,6 +50,11 @@ class DeckRepository:
                 );
             """)
         with self._transaction(write=True) as connection:
+            # Stable IDs reconnect browser backups after the host replaces SQLite.
+            connection.executemany(
+                "INSERT OR IGNORE INTO profiles (id, name, name_key) VALUES (?, ?, ?)",
+                [(name.lower(), name, name.lower()) for name in ("Alex", "Kevin", "Guest")],
+            )
             inserted = connection.execute(
                 "INSERT OR IGNORE INTO profiles (id, name, name_key) VALUES (?, 'Default', 'default')",
                 (DEFAULT_PROFILE,),

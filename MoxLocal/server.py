@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import re
@@ -11,7 +12,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from flask import Flask, jsonify, request, send_from_directory
+from flask import Flask, jsonify, redirect, render_template, request, send_from_directory, session
 from werkzeug.exceptions import HTTPException
 
 from card_thumbnails import ThumbnailCache, create_thumbnail_blueprint
@@ -121,6 +122,15 @@ def create_app(scryfall=None, database_path=None):
         if not render_host:
             raise RuntimeError("Render did not supply RENDER_EXTERNAL_HOSTNAME or a usable RENDER_EXTERNAL_URL.")
 
+    if access_key:
+        app.config.update(
+            SECRET_KEY=hashlib.sha256(b"deckbuilder-session-v1:" + access_key).digest(),
+            SESSION_COOKIE_NAME="deckbuilder_session",
+            SESSION_COOKIE_SECURE=bool(render_host),
+            SESSION_COOKIE_HTTPONLY=True,
+            SESSION_COOKIE_SAMESITE="Lax",
+        )
+
     client = ScryfallClient() if scryfall is None else scryfall
     repository = DeckRepository(
         database_path or os.environ.get("MOXLOCAL_DB_PATH") or APP_DIR / "instance" / "moxlocal.sqlite3"
@@ -154,15 +164,24 @@ def create_app(scryfall=None, database_path=None):
             allowed = local_host and (not origin or origin == f"http://{host}")
         if not allowed:
             return json_response({"details": "Open MoxLocal from its configured address."}, 403)
-        if access_key:
-            auth = request.authorization
-            if not (
-                auth and auth.type == "basic" and auth.username == "moxlocal"
-                and compare_digest((auth.password or "").encode("utf-8"), access_key)
-            ):
-                response = json_response({"details": "Enter the MoxLocal access key."}, 401)
-                response.headers["WWW-Authenticate"] = 'Basic realm="MoxLocal", charset="UTF-8"'
-                return response
+        if not access_key or request.endpoint == "login" or request.path in ("/style.css", "/mark.svg"):
+            return
+        if not session.get("authenticated"):
+            if request.path in ("/", "/index.html"):
+                return redirect("/login")
+            return json_response({"details": "Sign in again to access your decks."}, 401)
+
+    @app.route("/login", methods=["GET", "POST"])
+    def login():
+        if not access_key or session.get("authenticated"):
+            return redirect("/")
+        if request.method == "POST":
+            if compare_digest(request.form.get("key", "").encode("utf-8"), access_key):
+                session.clear()
+                session["authenticated"] = True
+                return redirect("/", code=303)
+            return render_template("login.html", failed=True), 401
+        return render_template("login.html", failed=False)
 
     @app.after_request
     def prevent_caching_protected_pages(response):
