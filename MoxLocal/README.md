@@ -22,6 +22,10 @@ Open [http://127.0.0.1:4173](http://127.0.0.1:4173) in your browser. The Flask b
 - Paste a text list using **Import**. Lists can include `Commander`, `Deck`, `Sideboard`, and `Maybeboard` headers. Use a quantity and card name on each line, optionally followed by a set and collector number, such as `1 Sol Ring (CMM) 410`. **Export** copies or downloads the list with zones and printings.
 - Use **Stats** for mana curve, land counts, EUR estimates, and basic format checks based on card legality, deck size, and commander color identity. Use **Sample hand** to draw up to seven cards from the main deck.
 
+## Moxfield
+
+Open **Moxfield** in the deck toolbar and paste an accessible Moxfield deck link. **Save link** stores it with this deck. **Synchronize** replaces the local card list using Moxfield’s commander, main, sideboard and maybeboard zones. Companions go in the sideboard. Deck notes and tags on matching printings in the same zone stay with the local deck. The app reads Moxfield only when you click **Synchronize**.
+
 ## Storage
 
 Each edit saves a copy of the profile’s decks, cards and notes in browser localStorage before the SQLite request. Use the same site address and Chrome profile. Each browser keeps a copy of the profiles it opens. The app checks for server changes when you open a profile and periodically while that profile is visible. After a free host resets SQLite, reconnecting browsers restore missing profiles and merge their saved decks with decks already recovered by others. Deck edits carry a timestamp. If a browser edit conflicts with an online edit, compare the timestamps, notes and card changes and choose the version to keep.

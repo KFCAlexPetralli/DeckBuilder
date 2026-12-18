@@ -58,6 +58,11 @@ def _validate_decks(decks):
             ):
                 raise ValueError("Card tags must be nonempty names of up to 40 characters, without commas.")
             entry_ids.add(entry["id"])
+        link = deck.get("moxfieldUrl")
+        if link is not None and (
+            not isinstance(link, str) or not re.fullmatch(r"https://moxfield\.com/decks/[A-Za-z0-9_-]{22}", link)
+        ):
+            raise ValueError("Invalid Moxfield deck link.")
     json.dumps(decks, allow_nan=False)
     return ids
 

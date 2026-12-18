@@ -678,7 +678,7 @@ function renderSearchCards() {
 
 function compareDecks(browser, online) {
   const rows = [];
-  for (const [label, field] of [['Name', 'name'], ['Format', 'format'], ['Notes', 'notes']]) {
+  for (const [label, field] of [['Name', 'name'], ['Format', 'format'], ['Notes', 'notes'], ['Moxfield link', 'moxfieldUrl']]) {
     if (browser?.[field] !== online?.[field]) {
       rows.push([label, browser?.[field] || '—', online?.[field] || '—']);
     }
@@ -879,6 +879,7 @@ function deckSettings(deck) {
       const copy = newDeck((deck.name + ' copy').slice(0, 100), deck.format);
       copy.entries = structuredClone(deck.entries).map(entry => ({ ...entry, id: crypto.randomUUID() }));
       copy.notes = deck.notes;
+      if (deck.moxfieldUrl) copy.moxfieldUrl = deck.moxfieldUrl;
       state.decks.push(copy);
       selectDeck(copy.id);
       save();
@@ -925,21 +926,22 @@ function canonicalName(name) {
     .replace(/\s*\/\/\s*/g, ' // ').trim().toLowerCase();
 }
 
-async function resolveList(rows) {
+async function resolveList(rows, signal) {
   const identifiers = new Map(rows.map(row => [identifierKey(row.identifier), row.identifier]));
   const keys = [...identifiers.keys()];
   const matches = new Map();
   for (let index = 0; index < keys.length; index += 75) {
     const chunk = keys.slice(index, index + 75);
     const { data } = await scryfallRequest('collection', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, signal,
       body: JSON.stringify({ identifiers: chunk.map(key => identifiers.get(key)) }),
     });
     const prints = new Map();
     const names = new Map();
     for (const raw of data) {
       const card = normalizeCard(raw);
-      prints.set(identifierKey({ set: card.set, collector_number: card.number }), card);
+      if (card.set && card.number) prints.set(identifierKey({ set: card.set, collector_number: card.number }), card);
+      if (card.id) prints.set(identifierKey({ id: card.id }), card);
       const aliases = [raw.name, raw.flavor_name, raw.printed_name, ...(raw.card_faces ?? []).map(face => face.name)];
       for (const alias of aliases.filter(Boolean)) names.set(canonicalName(alias), card);
     }
@@ -950,6 +952,110 @@ async function resolveList(rows) {
     }
   }
   return { matches, missing: rows.filter(row => !matches.has(identifierKey(row.identifier))) };
+}
+
+function moxfieldDeckLink(value) {
+  try {
+    const url = new URL(value);
+    const path = url.pathname.match(/^\/decks\/([A-Za-z0-9_-]{22})\/?$/);
+    if (url.protocol === 'https:' && ['moxfield.com', 'www.moxfield.com'].includes(url.host)
+        && !url.username && !url.password && path) {
+      return { id: path[1], url: 'https://moxfield.com/decks/' + path[1] };
+    }
+  } catch {
+    // The form shows the required link format.
+  }
+  return null;
+}
+
+function synchronizeEntries(deck, rows, matches) {
+  const key = (zone, cardId) => JSON.stringify([zone, cardId]);
+  const oldEntries = new Map(deck.entries.map(entry => [key(entry.board, entry.card.id), entry]));
+  const entries = new Map();
+  for (const row of rows) {
+    const card = matches.get(identifierKey(row.identifier));
+    const id = key(row.board, card.id);
+    const existing = entries.get(id);
+    if (existing) {
+      existing.quantity += row.quantity;
+      if (!Number.isSafeInteger(existing.quantity)) throw new Error('The deck has an invalid card quantity.');
+      continue;
+    }
+    const previous = oldEntries.get(id);
+    entries.set(id, {
+      id: previous?.id ?? crypto.randomUUID(), board: row.board, card, quantity: row.quantity,
+      ...(previous?.tags?.length ? { tags: previous.tags } : {}),
+    });
+  }
+  return [...entries.values()];
+}
+
+function showMoxfield() {
+  const deck = currentDeck();
+  const input = element('input', { type: 'url', placeholder: 'https://moxfield.com/decks/…', maxlength: '300' });
+  input.value = deck.moxfieldUrl ?? '';
+  const status = element('p', { class: 'text-block', role: 'status' });
+  const readLink = (required = false) => {
+    const value = input.value.trim();
+    const link = moxfieldDeckLink(value);
+    if (!link && (value || required)) throw new Error('Enter a Moxfield deck link beginning with https://moxfield.com/decks/.');
+    return link;
+  };
+  const saveLink = link => {
+    if (deck.moxfieldUrl === link?.url) return;
+    if (link) deck.moxfieldUrl = link.url;
+    else delete deck.moxfieldUrl;
+    save();
+  };
+  const saveButton = button('Save link', () => {
+    try {
+      const link = readLink();
+      saveLink(link);
+      status.textContent = link ? 'Moxfield link saved.' : 'Moxfield link removed.';
+    } catch (error) {
+      status.textContent = error.message;
+    }
+  });
+  const syncButton = element('button', { type: 'submit', class: 'button primary' }, 'Synchronize');
+  const form = element('form', { class: 'dialog-form' },
+    element('label', {}, 'Moxfield deck link', input),
+    element('p', {}, 'Synchronize replaces this deck’s card list with the linked Moxfield list.'),
+    element('div', { class: 'dialog-actions' }, saveButton, syncButton), status);
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    let controller;
+    const cancel = () => controller?.abort();
+    try {
+      const link = readLink(true);
+      saveLink(link);
+      controller = new AbortController();
+      dialog.addEventListener('close', cancel, { once: true });
+      input.disabled = saveButton.disabled = syncButton.disabled = true;
+      status.textContent = 'Reading the Moxfield deck…';
+      const response = await fetch('/api/moxfield/' + link.id, {
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(20_000)]),
+      });
+      if (response.status === 401) window.dispatchEvent(new Event('session-expired'));
+      const { rows, details } = await response.json();
+      if (!response.ok) throw new Error(details || 'Could not read the Moxfield deck.');
+      status.textContent = 'Matching card printings…';
+      const { matches, missing } = await resolveList(rows, controller.signal);
+      if (!form.isConnected || !dialog.open || currentDeck() !== deck || controller.signal.aborted) return;
+      if (missing.length) {
+        const examples = [...new Set(missing.map(row => row.name))].slice(0, 8).join(', ');
+        throw new Error('Could not match ' + missing.length + ' card entries. First unmatched cards: ' + examples);
+      }
+      const entries = synchronizeEntries(deck, rows, matches);
+      updateDeck(item => { item.entries = entries; });
+      status.textContent = 'Synchronized ' + entries.reduce((count, row) => count + row.quantity, 0) + ' cards from Moxfield.';
+    } catch (error) {
+      if (!controller?.signal.aborted) status.textContent = error.message;
+    } finally {
+      dialog.removeEventListener('close', cancel);
+      input.disabled = saveButton.disabled = syncButton.disabled = false;
+    }
+  });
+  openDialog('Moxfield synchronization', form);
 }
 
 function showImport() {
@@ -1041,6 +1147,7 @@ byId('advanced-search').addEventListener('click', openAdvancedSearch);
 byId('new-deck').addEventListener('click', () => deckSettings());
 byId('settings').addEventListener('click', () => deckSettings(currentDeck()));
 byId('import').addEventListener('click', showImport);
+byId('moxfield').addEventListener('click', showMoxfield);
 byId('export').addEventListener('click', () => showExport());
 byId('copy-main').addEventListener('click', copyMainDeck);
 byId('profile-form').addEventListener('submit', async event => {

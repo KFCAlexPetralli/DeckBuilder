@@ -94,6 +94,9 @@ class ScryfallClient:
 def clean_identifier(identifier):
     if not isinstance(identifier, dict):
         raise ValueError("Invalid card identifier")
+    card_id = identifier.get("id")
+    if isinstance(card_id, str) and re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", card_id):
+        return {"id": card_id}
     name = identifier.get("name")
     if isinstance(name, str) and 0 < len(name) <= 250 and name.strip():
         return {"name": name.strip()}
@@ -109,6 +112,44 @@ def clean_identifier(identifier):
         return {"set": set_code.lower(), "collector_number": collector_number.strip()}
     raise ValueError("Invalid card identifier")
 
+
+
+MOXFIELD_BOARDS = {
+    "commanders": "commander", "mainboard": "main", "sideboard": "side",
+    "maybeboard": "maybe", "companions": "side",
+}
+MAX_MOXFIELD_BYTES = 8 * 1024 * 1024
+
+
+def parse_moxfield_deck(document):
+    boards = document.get("boards") if isinstance(document, dict) else None
+    required = MOXFIELD_BOARDS.keys() - {"companions"}
+    if not isinstance(boards, dict) or not required <= boards.keys():
+        raise ValueError("Moxfield did not return a complete deck list.")
+    rows = []
+    for key, zone in MOXFIELD_BOARDS.items():
+        board = boards.get(key, {"cards": {}})
+        cards = board.get("cards") if isinstance(board, dict) else None
+        if not isinstance(cards, dict):
+            raise ValueError("Moxfield returned an invalid card zone.")
+        for row in cards.values():
+            card = row.get("card") if isinstance(row, dict) else None
+            quantity = row.get("quantity") if isinstance(row, dict) else None
+            if not isinstance(card, dict) or type(quantity) is not int or not 0 < quantity <= 9_007_199_254_740_991:
+                raise ValueError("Moxfield returned an invalid card entry.")
+            name = card.get("name")
+            if not isinstance(name, str) or not name.strip():
+                raise ValueError("Moxfield returned a card without a name.")
+            try:
+                identifier = clean_identifier({
+                    "id": card.get("scryfall_id"),
+                    "set": card.get("set"),
+                    "collector_number": card.get("cn"),
+                })
+            except ValueError:
+                raise ValueError("Moxfield did not provide a printing for " + name + ".") from None
+            rows.append({"board": zone, "quantity": quantity, "name": name, "identifier": identifier})
+    return rows
 
 def create_app(scryfall=None, database_path=None):
     app = Flask(__name__, static_folder=None)
@@ -134,6 +175,7 @@ def create_app(scryfall=None, database_path=None):
             SESSION_COOKIE_SAMESITE="Lax",
         )
 
+    moxfield = build_opener(NoRedirects())
     client = ScryfallClient() if scryfall is None else scryfall
     repository = DeckRepository(
         database_path or os.environ.get("MOXLOCAL_DB_PATH") or APP_DIR / "instance" / "moxlocal.sqlite3"
@@ -206,6 +248,30 @@ def create_app(scryfall=None, database_path=None):
         if error.code == 405:
             response.headers["Allow"] = error.get_response().headers["Allow"]
         return response
+
+    @app.get("/api/moxfield/<deck_id>")
+    def moxfield_deck(deck_id):
+        if not re.fullmatch(r"[A-Za-z0-9_-]{22}", deck_id):
+            return json_response({"details": "Enter a valid Moxfield deck link."}, 400)
+        upstream = Request("https://api2.moxfield.com/v3/decks/all/" + deck_id, headers={
+            "User-Agent": "MoxLocal/1.0 (Magic deck manager)",
+            "Accept": "application/json",
+        })
+        try:
+            with moxfield.open(upstream, timeout=12) as response:
+                data = response.read(MAX_MOXFIELD_BYTES + 1)
+                if len(data) > MAX_MOXFIELD_BYTES:
+                    return json_response({"details": "The Moxfield response was too large to import."}, 502)
+            return json_response({"rows": parse_moxfield_deck(json.loads(data))})
+        except HTTPError as error:
+            if error.code in (401, 403, 404):
+                return json_response({"details": "Moxfield could not share this deck. Check the link and its visibility."}, 404)
+            return json_response({"details": "Moxfield is temporarily unavailable. Try again."}, 502)
+        except ValueError as error:
+            details = str(error) if not isinstance(error, json.JSONDecodeError) else "Moxfield did not return a deck list."
+            return json_response({"details": details}, 502)
+        except (OSError, HTTPClientError):
+            return json_response({"details": "Could not reach Moxfield. Try again."}, 502)
 
     @app.get("/api/search")
     def search():

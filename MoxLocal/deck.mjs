@@ -85,6 +85,7 @@ export function parseList(text) {
 }
 
 export function identifierKey(identifier) {
+  if (identifier.id) return 'id:' + identifier.id.toLowerCase();
   return identifier.name ? 'name:' + identifier.name.trim().toLowerCase()
     : 'print:' + identifier.set.toLowerCase() + ':' + identifier.collector_number.toLowerCase();
 }
