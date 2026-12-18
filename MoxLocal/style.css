@@ -182,3 +182,6 @@ dialog::backdrop { background: #122019a6; }
   padding: 6px;
   white-space: pre-wrap;
 }
+
+.advanced-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(155px, 1fr)); gap: 10px; }
+.advanced-fields input, .advanced-fields select { min-width: 0; }

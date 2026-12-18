@@ -17,6 +17,9 @@ let grouping = 'Type';
 let hand = null;
 let searchController;
 let searchParams;
+let submittedQuery;
+let advancedSearchForm;
+let advancedQuery;
 let warmedPreviews = '';
 let thumbnailLoads;
 let searchThumbnailLoads;
@@ -84,6 +87,7 @@ async function openLibrary(profile) {
     hand = null;
     searchController?.abort();
     searchParams = null;
+    advancedSearchForm = null;
     byId('query').value = '';
     byId('target').value = 'main';
     byId('search-pagination').hidden = true;
@@ -135,14 +139,12 @@ function selectOptions(options, value) {
 }
 
 function selectDeck(id) {
-  const oldFormat = currentDeck()?.format;
   state.active = id;
   library.select(id);
   tabSetting('moxlocal.deck.' + library.profile.id, id);
   board = 'main';
   hand = null;
   render();
-  if (oldFormat !== currentDeck().format && byId('format-filter').checked && searchParams) startSearch();
 }
 
 function safeUrl(value, domains) {
@@ -241,6 +243,7 @@ function render() {
     control.setAttribute('aria-pressed', String(name === view));
     return control;
   }));
+  refreshSearchFilters();
   byId('export').disabled = deck.entries.length === 0;
   if (view === 'Notes') {
     const notes = element('textarea', { class: 'notes-field', 'aria-label': 'Deck notes', placeholder: 'Game plan, card swaps, matchup notes…' });
@@ -472,6 +475,92 @@ function renderSuggestions() {
     }))));
 }
 
+const SCRYFALL_TAGS = [
+  ['mana-rock', 'Mana rock'], ['mana-dork', 'Mana dork'], ['ramp', 'Ramp'],
+  ['removal', 'Removal'], ['board-wipe', 'Board wipe'], ['counterspell', 'Counterspell'],
+  ['draw', 'Card draw'], ['tutor', 'Tutor'], ['recursion', 'Recursion'],
+  ['sacrifice-outlet', 'Sacrifice outlet'], ['graveyard-hate', 'Graveyard hate'],
+];
+
+function openAdvancedSearch() {
+  const queryInput = byId('query');
+  if (advancedSearchForm && queryInput.value === advancedQuery) {
+    openDialog('Advanced card search', advancedSearchForm);
+    return;
+  }
+  advancedQuery = queryInput.value;
+  const field = (name, type = 'text') => element('input', { name, type });
+  const name = field('name');
+  const type = field('type');
+  const rules = field('rules');
+  const set = field('set');
+  const min = element('input', { type: 'number', min: '0', step: '1' });
+  const max = element('input', { type: 'number', min: '0', step: '1' });
+  const rarity = element('select', {}, selectOptions([
+    ['', 'Any rarity'], ['common', 'Common'], ['uncommon', 'Uncommon'],
+    ['rare', 'Rare'], ['mythic', 'Mythic'], ['special', 'Special'], ['bonus', 'Bonus'],
+  ], ''));
+  const extra = field('syntax');
+  extra.value = advancedQuery;
+  const tagPicker = element('select', {}, selectOptions([['', 'Choose a tag'], ...SCRYFALL_TAGS], ''));
+  const selected = new Map();
+  const chips = element('div', { class: 'dialog-actions' });
+  const error = element('p', { class: 'dialog-error', role: 'status' });
+  tagPicker.addEventListener('change', () => {
+    const tag = tagPicker.value;
+    const label = tagPicker.selectedOptions[0].textContent;
+    tagPicker.value = '';
+    if (!tag || selected.has(tag)) return;
+    const chip = button(label + ' ×', () => {
+      selected.delete(tag);
+      chip.remove();
+      tagPicker.focus();
+    }, 'button', 'Remove tag ' + label);
+    selected.set(tag, chip);
+    chips.append(chip);
+  });
+  const label = (text, control) => element('label', {}, text, control);
+  const identity = element('select', {}, selectOptions([
+    ['', 'Any identity'], ['c', 'Colorless'], ...[...'WUBRG'].map(color => [color.toLowerCase(), COLOR_NAMES[color]]),
+  ], ''));
+  const form = element('form', { class: 'dialog-form' },
+    element('div', { class: 'advanced-fields' },
+      label('Card name', name), label('Type or subtype', type),
+      label('Rules text', rules), label('Set code', set),
+      label('Minimum mana value', min), label('Maximum mana value', max),
+      label('Rarity', rarity), label('Color identity within', identity), label('Add Scryfall tag', tagPicker)),
+    chips, label('Additional Scryfall syntax', extra), error,
+    element('button', { type: 'submit', class: 'button primary' }, 'Search cards'));
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    if (min.value !== '' && max.value !== '' && min.valueAsNumber > max.valueAsNumber) {
+      error.textContent = 'Maximum mana value must be at least the minimum.';
+      return;
+    }
+    const parts = [];
+    for (const [operator, input] of [['name', name], ['type', type], ['oracle', rules], ['set', set]]) {
+      const value = input.value.replaceAll('"', '').trim();
+      if (value) parts.push(operator + ':"' + value + '"');
+    }
+    if (min.value !== '') parts.push('mv>=' + min.value);
+    if (max.value !== '') parts.push('mv<=' + max.value);
+    if (rarity.value) parts.push('rarity:' + rarity.value);
+    if (identity.value) parts.push(identity.value === 'c' ? 'id:c' : 'id<=' + identity.value);
+    for (const tag of selected.keys()) parts.push('otag:' + tag);
+    if (extra.value.trim()) parts.push('(' + extra.value.trim() + ')');
+    const query = parts.join(' ');
+    if (!query || query.length > queryInput.maxLength) {
+      error.textContent = query ? 'Shorten your search to 550 characters.' : 'Enter at least one search condition.';
+      return;
+    }
+    advancedQuery = queryInput.value = query;
+    dialog.close();
+    startSearch();
+  });
+  advancedSearchForm = form;
+  openDialog('Advanced card search', form);
+}
+
 function startSearch() {
   const query = byId('query').value.trim();
   if (!query) {
@@ -481,9 +570,37 @@ function startSearch() {
     renderSuggestions();
     return;
   }
-  const filter = byId('format-filter').checked && currentDeck().format !== 'casual';
-  searchParams = { q: filter ? '(' + query + ') legal:' + currentDeck().format : query };
+  submittedQuery = query;
+  searchParams = { q: filteredSearchQuery() };
   search(1);
+}
+
+function filteredSearchQuery() {
+  const deck = currentDeck();
+  const filters = [];
+  if (byId('format-filter').checked && deck.format !== 'casual') {
+    filters.push('legal:' + deck.format);
+  }
+  const commanders = deck.entries.filter(entry => entry.board === 'commander');
+  const identity = new Set(commanders.flatMap(entry => entry.card.identity));
+  const colors = [...'WUBRG'].filter(color => identity.has(color));
+  const checkbox = byId('commander-filter');
+  checkbox.disabled = !commanders.length;
+  byId('commander-filter-label').textContent = commanders.length
+    ? 'Commander identity · ' + (colors.join('') || 'Colorless')
+    : 'Commander identity · No commander';
+  if (commanders.length && checkbox.checked) {
+    filters.push(colors.length ? 'id<=' + colors.join('').toLowerCase() : 'id:c');
+  }
+  return filters.length ? ['(' + submittedQuery + ')', ...filters].join(' ') : submittedQuery;
+}
+
+function refreshSearchFilters() {
+  const q = filteredSearchQuery();
+  if (searchParams && q !== searchParams.q) {
+    searchParams = { q };
+    search(1);
+  }
 }
 
 async function search(page) {
@@ -734,7 +851,6 @@ function deckSettings(deck) {
     }
     if (deck) {
       updateDeck(item => { item.name = nameValue; item.format = format.value; });
-      if (searchParams && byId('format-filter').checked) startSearch();
     } else {
       const created = newDeck(nameValue, format.value);
       state.decks.push(created);
@@ -850,7 +966,9 @@ byId('search-form').addEventListener('submit', event => {
   event.preventDefault();
   startSearch();
 });
-byId('format-filter').addEventListener('change', () => { if (searchParams) startSearch(); });
+byId('format-filter').addEventListener('change', refreshSearchFilters);
+byId('commander-filter').addEventListener('change', refreshSearchFilters);
+byId('advanced-search').addEventListener('click', openAdvancedSearch);
 byId('new-deck').addEventListener('click', () => deckSettings());
 byId('settings').addEventListener('click', () => deckSettings(currentDeck()));
 byId('import').addEventListener('click', showImport);
