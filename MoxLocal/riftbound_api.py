@@ -1,10 +1,12 @@
 import json
+import re
 import sqlite3
 from functools import lru_cache
+from http.client import HTTPException
 from urllib.parse import urlencode
 from urllib.request import Request
 
-from flask import Blueprint, current_app, jsonify, request
+from flask import Blueprint, Response, current_app, jsonify, request
 
 from deck_repository import DeckRepository, LibraryConflict, ProfileNameTaken, ProfileNotFound
 from library_api import _validate_decks, apply_profile_changes
@@ -13,6 +15,9 @@ from library_api import _validate_decks, apply_profile_changes
 BOARDS = {"legend", "champion", "main", "runes", "battlefields", "side"}
 PAGE_SIZE = 24
 MAX_RESPONSE = 2 * 1024 * 1024
+IMAGE_BASE = "https://cmsassets.rgpub.io/sanity/images/dsfx7636/game_data_live/"
+IMAGE_NAME = re.compile(r"[a-f0-9]{40}-[0-9]{1,5}x[0-9]{1,5}\.(?:png|jpe?g|webp)")
+IMAGE_TYPES = {"image/png", "image/jpeg", "image/webp"}
 
 
 def valid_card(card):
@@ -106,6 +111,31 @@ def create_riftbound_blueprint(profiles, database_path, opener):
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
             current_app.logger.warning("Riftcodex search failed: %s", error)
             return jsonify(details="Could not load Riftbound cards. Try again in a moment."), 502
+
+    @lru_cache(maxsize=24)
+    def image_data(filename):
+        upstream = Request(IMAGE_BASE + filename + "?accountingTag=RB", headers={
+            "User-Agent": "MoxLocal/1.0 (deck manager)",
+            "Accept": "image/png, image/webp, image/jpeg",
+        })
+        with opener.open(upstream, timeout=10) as response:
+            content_type = response.headers.get_content_type()
+            if content_type not in IMAGE_TYPES:
+                raise ValueError("Unexpected card image type")
+            data = response.read(MAX_RESPONSE + 1)
+        if not data or len(data) > MAX_RESPONSE:
+            raise ValueError("Invalid card image size")
+        return data, content_type
+
+    @api.get("/images/<filename>")
+    def card_image(filename):
+        if not IMAGE_NAME.fullmatch(filename):
+            return "", 404
+        try:
+            data, content_type = image_data(filename)
+        except (OSError, HTTPException, ValueError):
+            return "", 502
+        return Response(data, mimetype=content_type, headers={"X-Content-Type-Options": "nosniff"})
 
     @api.errorhandler(ValueError)
     def invalid(error):

@@ -62,7 +62,10 @@
               <input id="rift-query" type="search" placeholder="Search card names" maxlength="100">
               <button class="button primary">Search</button>
             </form>
-            <label class="add-label rift-add">Add to <select id="rift-destination"></select></label>
+            <div class="rift-catalog-options">
+              <label class="add-label rift-add">Add to <select id="rift-destination"></select></label>
+              <label class="filter-label"><input id="rift-server-source" type="checkbox"> Use server for card data</label>
+            </div>
           </div>
           <p id="rift-search-status" class="rift-status" role="status"></p>
           <div id="rift-results" class="rift-results"></div>

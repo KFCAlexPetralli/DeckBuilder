@@ -24,7 +24,7 @@ Open [http://127.0.0.1:4173](http://127.0.0.1:4173) in your browser. The Flask b
 
 ## Riftbound
 
-Choose **Riftbound** or **Magic** in the game navigation. Both use the same sign-in and profiles. Riftbound has its own SQLite database and browser backups, so deck writes and recovery are independent of Magic. It uses Riftcodex for card search and supports separate legend, chosen champion, main deck, rune, battlefield and sideboard zones. The editor organizes zones and counts cards without enforcing tournament legality.
+Choose **Riftbound** or **Magic** in the game navigation. Both use the same sign-in and profiles. Riftbound has its own SQLite database and browser backups, so deck writes and recovery are independent of Magic. It uses Riftcodex for card search and supports separate legend, chosen champion, main deck, rune, battlefield and sideboard zones. The editor organizes zones and counts cards without enforcing tournament legality. **Use server for card data** routes Riftcodex searches and card artwork through the app server. The browser remembers this setting separately from Magic.
 
 ## Moxfield
 

@@ -2,17 +2,23 @@ import { DeckLibraryClient, includeBackups, requestLibrary } from './library-cli
 
 const BACKUP_PREFIX = 'moxlocal.riftbound.backup.v1.';
 const API = '/api/riftbound';
+const CATALOG = 'https://api.riftcodex.com';
+const RIFT_IMAGE_PATH = /^\/sanity\/images\/dsfx7636\/game_data_live\/([a-f0-9]{40}-[0-9]{1,5}x[0-9]{1,5}\.(?:png|jpe?g|webp))$/;
+const SOURCE_KEY = 'moxlocal.riftbound.use-server';
+
 const ZONES = {
   legend: 'Legend', champion: 'Chosen champion', main: 'Main deck',
   runes: 'Runes', battlefields: 'Battlefields', side: 'Sideboard',
 };
 const $ = id => document.getElementById(id);
+const useServer = $('rift-server-source');
 let library;
 let decks = [];
 let active;
 let zone = 'main';
 let view = 'List';
 let query = '';
+let catalogPage = 1;
 let searchController;
 let catalogLoaded = false;
 
@@ -143,8 +149,9 @@ function render() {
   const featured = deck?.entries.find(entry => entry.board === 'legend')?.card ??
     deck?.entries.find(entry => entry.board === 'champion')?.card;
   const art = $('rift-featured');
-  if (art.dataset.card !== (featured?.id ?? '')) {
-    art.dataset.card = featured?.id ?? '';
+  const artKey = (useServer.checked ? 'server:' : 'direct:') + (featured?.image ?? '');
+  if (art.dataset.card !== artKey) {
+    art.dataset.card = artKey;
     const picture = featured && cardImage(featured, 'rift-featured-image');
     art.replaceChildren(...(picture ? [picture] : []));
   }
@@ -179,8 +186,16 @@ function quantity(deck, board) {
 function cardImage(card, className) {
   try {
     const url = new URL(card.image);
-    if (url.protocol === 'https:' && url.hostname === 'cmsassets.rgpub.io') {
-      return el('img', { src: url.href, class: className, loading: 'lazy', alt: card.name });
+    if (url.protocol === 'https:' && url.host === 'cmsassets.rgpub.io' && !url.username && !url.password) {
+      const filename = url.pathname.match(RIFT_IMAGE_PATH)?.[1];
+      if (useServer.checked && !filename) return null;
+      const src = useServer.checked ? API + '/images/' + filename : url.href;
+      const picture = el('img', { src, class: className, loading: 'lazy', alt: card.name });
+      picture.addEventListener('error', () => {
+        if (className === 'rift-catalog-image') picture.replaceWith(el('span', {}, card.name));
+        else picture.remove();
+      }, { once: true });
+      return picture;
     }
   } catch {
     // Missing artwork still leaves the card available to add.
@@ -245,7 +260,35 @@ function addCard(card) {
   $('rift-search-status').textContent = 'Added ' + card.name + ' to ' + ZONES[board].toLowerCase() + '.';
 }
 
+function normalizeCatalogCard(raw) {
+  return {
+    id: raw.riftbound_id || raw.id,
+    name: raw.name,
+    type: raw.classification?.type || '',
+    domains: raw.classification?.domain || [],
+    energy: raw.attributes?.energy ?? null,
+    text: raw.text?.plain || '',
+    image: raw.media?.image_url || '',
+  };
+}
+
+async function requestCatalog(page, signal) {
+  const throughServer = useServer.checked;
+  const params = throughServer
+    ? new URLSearchParams({ q: query, page })
+    : new URLSearchParams({ page, size: 24 });
+  if (query && !throughServer) params.set('fuzzy', query);
+  const endpoint = throughServer ? API + '/cards' : CATALOG + (query ? '/cards/name' : '/cards');
+  const response = await fetch(endpoint + '?' + params, { signal, headers: { Accept: 'application/json' } });
+  if (throughServer && response.status === 401) window.dispatchEvent(new Event('session-expired'));
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.details || 'Could not load cards.');
+  if (throughServer) return data;
+  return { cards: data.items.map(normalizeCatalogCard), pages: data.pages };
+}
+
 async function search(page = 1) {
+  catalogPage = page;
   searchController?.abort();
   const controller = new AbortController();
   searchController = controller;
@@ -253,11 +296,8 @@ async function search(page = 1) {
   $('rift-results').replaceChildren();
   $('rift-pages').replaceChildren();
   try {
-    const params = new URLSearchParams({ q: query, page });
-    const response = await fetch(API + '/cards?' + params, { signal: controller.signal });
-    if (response.status === 401) window.dispatchEvent(new Event('session-expired'));
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.details || 'Could not load cards.');
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]);
+    const data = await requestCatalog(page, signal);
     if (controller.signal.aborted) return;
     catalogLoaded = true;
     $('rift-search-status').textContent = data.cards.length ? '' : 'No matching cards.';
@@ -364,4 +404,18 @@ function refresh() {
 window.addEventListener('online', refresh);
 window.addEventListener('focus', refresh);
 setInterval(refresh, 30_000);
+try {
+  useServer.checked = localStorage.getItem(SOURCE_KEY) === '1';
+} catch {
+  // Direct loading is the default when browser storage is unavailable.
+}
+useServer.addEventListener('change', () => {
+  try {
+    localStorage.setItem(SOURCE_KEY, useServer.checked ? '1' : '0');
+  } catch {
+    // The source selection still applies for this visit.
+  }
+  render();
+  search(catalogPage);
+});
 openProfiles(true);
