@@ -24,7 +24,7 @@ Open [http://127.0.0.1:4173](http://127.0.0.1:4173) in your browser. The Flask b
 
 ## Moxfield
 
-Open **Moxfield** in the deck toolbar and paste an accessible Moxfield deck link. **Save link** stores it with this deck. **Synchronize** replaces the local card list using Moxfield’s commander, main, sideboard and maybeboard zones. Companions go in the sideboard. Deck notes and tags on matching printings in the same zone stay with the local deck. The app reads Moxfield only when you click **Synchronize**.
+Open **Moxfield** in the deck toolbar and paste an accessible Moxfield deck link. **Save link** stores it with this deck. **Synchronize** updates the deck name and replaces the local card list using Moxfield’s commander, main, sideboard and maybeboard zones. Companions go in the sideboard. Deck notes and tags on matching printings in the same zone stay with the local deck. The app reads Moxfield only when you click **Synchronize**.
 
 ## Storage
 

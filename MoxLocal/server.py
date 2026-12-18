@@ -122,7 +122,12 @@ MAX_MOXFIELD_BYTES = 8 * 1024 * 1024
 
 
 def parse_moxfield_deck(document):
-    boards = document.get("boards") if isinstance(document, dict) else None
+    if not isinstance(document, dict):
+        raise ValueError("Moxfield did not return a complete deck list.")
+    name = document.get("name")
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("Moxfield did not return a deck name.")
+    boards = document.get("boards")
     required = MOXFIELD_BOARDS.keys() - {"companions"}
     if not isinstance(boards, dict) or not required <= boards.keys():
         raise ValueError("Moxfield did not return a complete deck list.")
@@ -137,8 +142,8 @@ def parse_moxfield_deck(document):
             quantity = row.get("quantity") if isinstance(row, dict) else None
             if not isinstance(card, dict) or type(quantity) is not int or not 0 < quantity <= 9_007_199_254_740_991:
                 raise ValueError("Moxfield returned an invalid card entry.")
-            name = card.get("name")
-            if not isinstance(name, str) or not name.strip():
+            card_name = card.get("name")
+            if not isinstance(card_name, str) or not card_name.strip():
                 raise ValueError("Moxfield returned a card without a name.")
             try:
                 identifier = clean_identifier({
@@ -147,9 +152,9 @@ def parse_moxfield_deck(document):
                     "collector_number": card.get("cn"),
                 })
             except ValueError:
-                raise ValueError("Moxfield did not provide a printing for " + name + ".") from None
-            rows.append({"board": zone, "quantity": quantity, "name": name, "identifier": identifier})
-    return rows
+                raise ValueError("Moxfield did not provide a printing for " + card_name + ".") from None
+            rows.append({"board": zone, "quantity": quantity, "name": card_name, "identifier": identifier})
+    return {"name": name.strip(), "rows": rows}
 
 def create_app(scryfall=None, database_path=None):
     app = Flask(__name__, static_folder=None)
@@ -262,7 +267,7 @@ def create_app(scryfall=None, database_path=None):
                 data = response.read(MAX_MOXFIELD_BYTES + 1)
                 if len(data) > MAX_MOXFIELD_BYTES:
                     return json_response({"details": "The Moxfield response was too large to import."}, 502)
-            return json_response({"rows": parse_moxfield_deck(json.loads(data))})
+            return json_response(parse_moxfield_deck(json.loads(data)))
         except HTTPError as error:
             if error.code in (401, 403, 404):
                 return json_response({"details": "Moxfield could not share this deck. Check the link and its visibility."}, 404)

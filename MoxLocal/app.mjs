@@ -1019,7 +1019,7 @@ function showMoxfield() {
   const syncButton = element('button', { type: 'submit', class: 'button primary' }, 'Synchronize');
   const form = element('form', { class: 'dialog-form' },
     element('label', {}, 'Moxfield deck link', input),
-    element('p', {}, 'Synchronize replaces this deck’s card list with the linked Moxfield list.'),
+    element('p', {}, 'Synchronize updates this deck’s name and card list from Moxfield.'),
     element('div', { class: 'dialog-actions' }, saveButton, syncButton), status);
   form.addEventListener('submit', async event => {
     event.preventDefault();
@@ -1036,8 +1036,11 @@ function showMoxfield() {
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(20_000)]),
       });
       if (response.status === 401) window.dispatchEvent(new Event('session-expired'));
-      const { rows, details } = await response.json();
+      const { name, rows, details } = await response.json();
       if (!response.ok) throw new Error(details || 'Could not read the Moxfield deck.');
+      if (typeof name !== 'string' || !name.trim()) {
+        throw new Error('Moxfield did not return a deck name.');
+      }
       status.textContent = 'Matching card printings…';
       const { matches, missing } = await resolveList(rows, controller.signal);
       if (!form.isConnected || !dialog.open || currentDeck() !== deck || controller.signal.aborted) return;
@@ -1046,7 +1049,10 @@ function showMoxfield() {
         throw new Error('Could not match ' + missing.length + ' card entries. First unmatched cards: ' + examples);
       }
       const entries = synchronizeEntries(deck, rows, matches);
-      updateDeck(item => { item.entries = entries; });
+      updateDeck(item => {
+        item.name = name.trim();
+        item.entries = entries;
+      });
       status.textContent = 'Synchronized ' + entries.reduce((count, row) => count + row.quantity, 0) + ' cards from Moxfield.';
     } catch (error) {
       if (!controller?.signal.aborted) status.textContent = error.message;
