@@ -6,7 +6,7 @@ import { DeckLibraryClient, requestLibrary, includeBackups } from './library-cli
 
 const byId = id => document.getElementById(id);
 const dialog = byId('dialog');
-const serverThumbnails = byId('server-thumbnails');
+const serverScryfall = byId('server-scryfall');
 const thumbnailPreference = 'moxlocal.visual.server-thumbnails';
 let library;
 let retryLoad;
@@ -20,6 +20,9 @@ let searchParams;
 let warmedPreviews = '';
 let thumbnailLoads;
 let searchThumbnailLoads;
+let coverImageLoads;
+let previewImageLoads;
+let nextScryfallRequest = 0;
 let searchCards = [];
 
 function tabSetting(key, value) {
@@ -154,28 +157,32 @@ function safeUrl(value, domains) {
   return null;
 }
 
-function image(url, className, alt = '') {
-  const src = safeUrl(url, ['scryfall.io', 'scryfall.com']);
-  if (!src) return element('div', { class: 'image-placeholder' }, alt);
-  const picture = element('img', { src, class: className, alt, loading: 'lazy' });
-  picture.addEventListener('error', () => picture.replaceWith(element('div', { class: className + ' image-placeholder' }, alt)));
+function serverImageKey(url) {
+  const source = new URL(url);
+  const path = source.pathname + source.search;
+  if (source.host !== 'cards.scryfall.io' ||
+      !/^\/(small|normal|art_crop)\/(front|back)\/[a-f0-9]\/[a-f0-9]\/[a-f0-9-]{36}\.jpg(?:\?[0-9]{1,16})?$/.test(path)) {
+    return null;
+  }
+  return path.startsWith('/small/') ? path.slice('/small/'.length) : path.slice(1);
+}
+
+function image(url, className, alt, signal, observer) {
+  const direct = safeUrl(url, ['scryfall.io', 'scryfall.com']);
+  const key = serverScryfall.checked && direct ? serverImageKey(direct) : null;
+  const src = serverScryfall.checked ? key && '/api/thumbnails/' + key : direct;
+  if (!src) return element('div', { class: className + ' image-placeholder' }, alt);
+  const picture = element('img', { 'data-thumbnail': src, class: className, alt });
+  if (observer) observer.observe(picture);
+  else loadThumbnail(picture, signal);
   return picture;
 }
 
-function thumbnailKey(card) {
-  const url = safeUrl(card.images[0]?.small, ['cards.scryfall.io']);
-  if (!url) return null;
-  const source = new URL(url);
-  const imagePath = source.pathname + source.search;
-  if (source.hostname === 'cards.scryfall.io' &&
-      /^\/small\/(front|back)\/[a-f0-9]\/[a-f0-9]\/[a-f0-9-]{36}\.jpg(?:\?[0-9]{1,16})?$/.test(imagePath)) {
-    return imagePath.slice('/small/'.length);
-  }
-  return null;
-}
-
 function preloadThumbnails(entries) {
-  const keys = [...new Set(entries.map(entry => thumbnailKey(entry.card)).filter(Boolean))].slice(0, 24);
+  const keys = [...new Set(entries.map(entry => {
+    const src = safeUrl(entry.card.images[0]?.small, ['cards.scryfall.io']);
+    return src && new URL(src).pathname.startsWith('/small/') ? serverImageKey(src) : null;
+  }).filter(Boolean))].slice(0, 24);
   const batch = keys.join('\n');
   if (!batch || batch === warmedPreviews) return;
   warmedPreviews = batch;
@@ -218,9 +225,12 @@ function render() {
     ?? deck.entries.find(entry => entry.board === 'main' && entry.card.images[0]?.art);
   const coverArt = safeUrl(coverEntry?.card.images[0]?.art, ['scryfall.io', 'scryfall.com']);
   const cover = byId('cover-art');
-  if (cover.dataset.art !== (coverArt ?? '')) {
-    cover.dataset.art = coverArt ?? '';
-    cover.replaceChildren(...(coverArt ? [image(coverArt, 'cover-picture')] : []));
+  const coverKey = (serverScryfall.checked ? 'server:' : 'direct:') + (coverArt ?? '');
+  if (cover.dataset.art !== coverKey) {
+    cover.dataset.art = coverKey;
+    coverImageLoads?.abort();
+    coverImageLoads = new AbortController();
+    cover.replaceChildren(...(coverArt ? [image(coverArt, 'cover-picture', '', coverImageLoads.signal)] : []));
   }
   byId('views').replaceChildren(...['List', 'Visual', 'Stats', 'Sample hand', 'Notes'].map(name => {
     const control = button(name, () => {
@@ -303,7 +313,7 @@ function renderBoard(deck, summary) {
   const eager = new Set();
   if (view === 'Visual') {
     const visibleEntries = sortedGroups.flatMap(([, rows]) => rows);
-    if (serverThumbnails.checked) preloadThumbnails(visibleEntries);
+    if (serverScryfall.checked) preloadThumbnails(visibleEntries);
     for (const entry of visibleEntries.slice(0, 12)) eager.add(entry.id);
   }
   for (const [label, rows] of sortedGroups) {
@@ -327,16 +337,8 @@ function thumbnailLoader(signal) {
   }, { rootMargin: '250px' });
   signal.addEventListener('abort', () => observer.disconnect(), { once: true });
   return (card, className, eager) => {
-    const key = serverThumbnails.checked ? thumbnailKey(card) : null;
     const face = card.images[0];
-    const src = serverThumbnails.checked
-      ? key && '/api/thumbnails/' + key
-      : safeUrl(face?.small || face?.normal, ['scryfall.io', 'scryfall.com']);
-    if (!src) return element('div', { class: className + ' image-placeholder' }, card.name);
-    const picture = element('img', { 'data-thumbnail': src, class: className, alt: card.name });
-    if (eager) loadThumbnail(picture, signal);
-    else observer.observe(picture);
-    return picture;
+    return image(face?.small || face?.normal, className, card.name, signal, eager ? null : observer);
   };
 }
 
@@ -432,9 +434,28 @@ function renderHand(deck) {
     button([thumbnails(card, 'card-image', true), element('span', {}, card.name)], () => showCard(card), 'card-name'))));
 }
 
-async function api(path, options) {
-  const response = await fetch(path, options);
-  if (response.status === 401) window.dispatchEvent(new Event("session-expired"));
+async function scryfallRequest(path, options = {}) {
+  const throughServer = serverScryfall.checked;
+  let endpoint = '/api/' + path;
+  if (!throughServer) {
+    const original = new URL(endpoint, location.origin);
+    const search = original.pathname === '/api/search';
+    const params = original.searchParams;
+    if (search) {
+      params.set('unique', params.get('prints') === '1' ? 'prints' : 'cards');
+      params.delete('prints');
+    }
+    endpoint = 'https://api.scryfall.com/cards/' + (search ? 'search?' + params : 'collection');
+    const now = performance.now();
+    const start = Math.max(now, nextScryfallRequest);
+    nextScryfallRequest = start + 100;
+    if (start > now) await new Promise(resolve => setTimeout(resolve, start - now));
+    options.signal?.throwIfAborted();
+  }
+  const headers = new Headers(options.headers);
+  headers.set('Accept', 'application/json');
+  const response = await fetch(endpoint, { ...options, headers });
+  if (throughServer && response.status === 401) window.dispatchEvent(new Event("session-expired"));
   const data = await response.json();
   if (!response.ok) throw Object.assign(new Error(data.details || 'Scryfall request failed.'), { status: response.status });
   return data;
@@ -478,7 +499,7 @@ async function search(page) {
   results.replaceChildren();
   pagination.hidden = true;
   try {
-    const data = await api('/api/search?' + new URLSearchParams({ ...searchParams, page }), { signal: controller.signal });
+    const data = await scryfallRequest('search?' + new URLSearchParams({ ...searchParams, page }), { signal: controller.signal });
     if (controller.signal.aborted) return;
     status.textContent = new Intl.NumberFormat().format(data.total_cards ?? data.data.length) + ' matches';
     searchCards = data.data.map(normalizeCard);
@@ -590,13 +611,20 @@ function openDialog(title, content) {
 }
 
 function showCard(card, entry) {
-  const art = image(card.images[0]?.normal, 'card-image', card.name);
+  function previewFace(face) {
+    previewImageLoads?.abort();
+    previewImageLoads = new AbortController();
+    const images = card.images[face];
+    const alt = face ? card.name + ' face ' + (face + 1) : card.name;
+    return image(images?.normal || images?.small, 'card-image', alt, previewImageLoads.signal);
+  }
+  const art = previewFace(0);
   const artColumn = element('div', {}, art);
   if (card.images.length > 1) {
     let face = 0;
     artColumn.append(button('Flip card', () => {
       face = (face + 1) % card.images.length;
-      artColumn.firstChild.replaceWith(image(card.images[face].normal, 'card-image', card.name + ' face ' + (face + 1)));
+      artColumn.firstChild.replaceWith(previewFace(face));
     }));
   }
   const url = safeUrl(card.url, ['scryfall.com']);
@@ -640,7 +668,7 @@ function showCard(card, entry) {
 async function showPrintings(entry, choices, page) {
   choices.textContent = 'Loading printings…';
   try {
-    const data = await api('/api/search?' + new URLSearchParams({ q: entry.card.printsQuery, prints: '1', page }));
+    const data = await scryfallRequest('search?' + new URLSearchParams({ q: entry.card.printsQuery, prints: '1', page }));
     const options = data.data.map(normalizeCard);
     const picker = element('select', { 'aria-label': 'Choose a printing' }, selectOptions(
       [['', 'Choose a printing'], ...options.map(card => [card.id, card.setName + ' · #' + card.number])], ''));
@@ -731,7 +759,7 @@ async function resolveList(rows) {
   const matches = new Map();
   for (let index = 0; index < keys.length; index += 75) {
     const chunk = keys.slice(index, index + 75);
-    const { data } = await api('/api/collection', {
+    const { data } = await scryfallRequest('collection', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ identifiers: chunk.map(key => identifiers.get(key)) }),
     });
@@ -866,19 +894,20 @@ setInterval(refreshOpenProfile, 30_000);
 window.addEventListener('beforeunload', event => {
   if (library?.hasUnsavedChanges) event.preventDefault();
 });
+dialog.addEventListener('close', () => previewImageLoads?.abort());
 byId('deck-conflict').addEventListener('cancel', event => event.preventDefault());
 window.addEventListener('session-expired', () => {
   const prompt = byId('expired');
   if (!prompt.open) prompt.showModal();
 });
 try {
-  serverThumbnails.checked = localStorage.getItem(thumbnailPreference) === '1';
+  serverScryfall.checked = localStorage.getItem(thumbnailPreference) === '1';
 } catch {
   // Use direct loading when browser storage is unavailable.
 }
-serverThumbnails.addEventListener('change', () => {
+serverScryfall.addEventListener('change', () => {
   try {
-    localStorage.setItem(thumbnailPreference, serverThumbnails.checked ? '1' : '0');
+    localStorage.setItem(thumbnailPreference, serverScryfall.checked ? '1' : '0');
   } catch {
     // The new setting still applies to the current page.
   }

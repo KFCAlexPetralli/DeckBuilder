@@ -10,7 +10,10 @@ from flask import Blueprint, Response, jsonify, request
 
 
 IMAGE_PATH = re.compile(r"(?:front|back)/[0-9a-f]/[0-9a-f]/[0-9a-f-]{36}\.jpg(?:\?[0-9]{1,16})?")
-MAX_IMAGE_BYTES = 96 * 1024
+CARD_IMAGE_PATH = re.compile(r"(?:normal|art_crop)/" + IMAGE_PATH.pattern)
+MAX_THUMBNAIL_BYTES = 96 * 1024
+MAX_IMAGE_BYTES = 512 * 1024
+MAX_CACHE_BYTES = 24 * 1024 * 1024
 PRELOAD_LIMIT = 24
 
 
@@ -20,10 +23,14 @@ class ThumbnailCache:
         self.executor = ThreadPoolExecutor(max_workers=6, thread_name_prefix="card-preview")
         self.lock = RLock()
         self.cache = OrderedDict()
+        self.cache_bytes = 0
         self.pending = {}
 
     def _download(self, key):
-        upstream = Request("https://cards.scryfall.io/small/" + key, headers={
+        full_image = CARD_IMAGE_PATH.fullmatch(key)
+        limit = MAX_IMAGE_BYTES if full_image else MAX_THUMBNAIL_BYTES
+        path = key if full_image else "small/" + key
+        upstream = Request("https://cards.scryfall.io/" + path, headers={
             "User-Agent": "MoxLocal/1.0 (Magic deck manager)",
             "Accept": "image/jpeg",
         })
@@ -31,8 +38,8 @@ class ThumbnailCache:
             with self.opener.open(upstream, timeout=6) as response:
                 if response.headers.get_content_type() != "image/jpeg":
                     return None
-                data = response.read(MAX_IMAGE_BYTES + 1)
-                if len(data) <= MAX_IMAGE_BYTES and data.startswith(b"\xff\xd8\xff"):
+                data = response.read(limit + 1)
+                if len(data) <= limit and data.startswith(b"\xff\xd8\xff"):
                     return data
         except (OSError, HTTPException):
             return None
@@ -43,9 +50,16 @@ class ThumbnailCache:
             self.pending.pop(key, None)
             if not future.cancelled() and future.exception() is None:
                 image = future.result()
+                self._evict(key)
                 self.cache[key] = (monotonic() + (86_400 if image else 30), image)
-                if len(self.cache) > 512:
-                    self.cache.popitem(last=False)
+                self.cache_bytes += len(image or b"")
+                while len(self.cache) > 512 or self.cache_bytes > MAX_CACHE_BYTES:
+                    self._evict(next(iter(self.cache)))
+
+    def _evict(self, key):
+        cached = self.cache.pop(key, None)
+        if cached and cached[1]:
+            self.cache_bytes -= len(cached[1])
 
     def _queue(self, key):
         future = self.pending.get(key)
@@ -69,7 +83,9 @@ class ThumbnailCache:
             if cached and cached[0] > monotonic():
                 self.cache.move_to_end(key)
                 return cached[1]
-            self.cache.pop(key, None)
+            self._evict(key)
+            if key not in self.pending and len(self.pending) >= PRELOAD_LIMIT:
+                return None
             future = self._queue(key)
         try:
             return future.result(timeout=8)
@@ -96,7 +112,7 @@ def create_thumbnail_blueprint(cache):
     def thumbnail(filename):
         if request.query_string:
             filename += "?" + request.query_string.decode("ascii", errors="replace")
-        if not IMAGE_PATH.fullmatch(filename):
+        if not (IMAGE_PATH.fullmatch(filename) or CARD_IMAGE_PATH.fullmatch(filename)):
             return "", 404
         data = cache.get(filename)
         if data is None:

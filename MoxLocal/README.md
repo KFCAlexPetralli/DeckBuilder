@@ -34,7 +34,7 @@ When upgrading, open MoxLocal once from the original browser profile at the same
 
 Alex, Kevin and Guest are built-in profiles. Guest saves decks like the other profiles. Choose **Default** to open decks saved before profiles were introduced. Use **Create profile** for a separate deck library and **Switch profile** to change libraries. Each browser tab or window keeps its own profile and selected deck. Multiple windows can edit different decks in the same profile. If two windows edit the same deck, the app asks which version to keep.
 
-**Visual**, **Sample hand** and **Find a card** use small Scryfall thumbnails. Chrome loads them directly from Scryfall by default. Select **Load thumbnails through server** to use Flask’s thumbnail cache. The setting is saved in this browser’s localStorage. Opening an individual card still shows the larger image.
+**Visual**, **Sample hand** and **Find a card** use small Scryfall thumbnails. Chrome loads them directly from Scryfall by default. Select **Use server for Scryfall** to route images, search, printings and decklist card lookups through Flask. The setting is saved in this browser’s localStorage. Card previews still show the larger image.
 
 The frontend uses `DeckLibraryClient` to read and save through the Flask library API. The API uses `DeckRepository` for SQLite access. Saved card details remain available without internet access while MoxLocal is running. Search, decklist card lookups, printing lookup, and uncached card images require a connection to Scryfall.
 
