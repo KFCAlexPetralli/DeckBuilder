@@ -137,7 +137,7 @@ export class DeckLibraryClient {
   async load() {
     const backup = readBackup(this.key);
     if (this.restore && backup) {
-      await requestLibrary('/profiles', 'POST', { name: this.profile.name, restoreId: this.profile.id });
+      await this.restoreProfile();
       this.restore = false;
     }
     let legacy;
@@ -189,6 +189,67 @@ export class DeckLibraryClient {
     this.flush();
   }
 
+  async restoreProfile() {
+    try {
+      await requestLibrary('/profiles', 'POST', { name: this.profile.name, restoreId: this.profile.id });
+    } catch (error) {
+      if (error.status !== 409) throw error;
+      // Another browser may have just restored this same profile.
+      await requestLibrary(this.profilePath);
+    }
+  }
+
+  async readOnline() {
+    try {
+      return await requestLibrary(this.profilePath);
+    } catch (error) {
+      if (error.status !== 404 || !/^[0-9a-f]{32}$/.test(this.profile.id)) throw error;
+      await this.restoreProfile();
+      return requestLibrary(this.profilePath);
+    }
+  }
+
+  async mergeOnline(online) {
+    const decks = this.queued ?? this.pending ?? this.saved;
+    const merged = await reconcile(online, {
+      database: this.database,
+      decks,
+      pending: deckChanges(this.saved, decks),
+    }, this.chooseVersion);
+    // Preserve edits that arrived while the comparison was open.
+    const later = new Map(merged.map(deck => [deck.id, deck]));
+    for (const { id, after } of deckChanges(decks, this.queued ?? decks)) {
+      if (after) later.set(id, after);
+      else later.delete(id);
+    }
+    const mergedDecks = [...later.values()];
+    const changed = deckChanges(decks, mergedDecks).length > 0;
+    this.saved = online.decks;
+    this.database = online.database;
+    this.pending = null;
+    this.queued = deckChanges(this.saved, mergedDecks).length ? mergedDecks : null;
+    this.backup(mergedDecks);
+    if (changed) this.onReconciled?.(structuredClone(mergedDecks));
+  }
+
+  async refresh() {
+    if (this.saving) return;
+    if (this.hasUnsavedChanges) return this.flush();
+    this.saving = true;
+    try {
+      const online = await this.readOnline();
+      if (online.database !== this.database || deckChanges(this.saved, online.decks).length) {
+        await this.mergeOnline(online);
+        this.onStatus(this.local ? 'Synced with SQLite and browser' : 'SQLite only · browser storage unavailable');
+      }
+    } catch (error) {
+      if (error.status !== 401) this.onStatus('Could not check for online changes. Will retry.', true);
+    } finally {
+      this.saving = false;
+    }
+    if (this.hasUnsavedChanges) await this.flush();
+  }
+
   async flush() {
     if (this.saving || !this.hasUnsavedChanges) return;
     this.saving = true;
@@ -204,26 +265,8 @@ export class DeckLibraryClient {
           try {
             await requestLibrary(this.profilePath, 'PATCH', { changes, database: this.database });
           } catch (error) {
-            if (error.status !== 409) throw error;
-            const online = await requestLibrary(this.profilePath);
-            const decks = this.queued ?? this.pending;
-            const merged = await reconcile(online, {
-              database: this.database,
-              decks,
-              pending: deckChanges(this.saved, decks),
-            }, this.chooseVersion);
-            // Preserve edits that arrived while the comparison was open.
-            const later = new Map(merged.map(deck => [deck.id, deck]));
-            for (const { id, after } of deckChanges(decks, this.queued ?? decks)) {
-              if (after) later.set(id, after);
-              else later.delete(id);
-            }
-            this.saved = online.decks;
-            this.database = online.database;
-            this.pending = [...later.values()];
-            this.queued = null;
-            this.backup(this.pending);
-            this.onReconciled?.(structuredClone(this.pending));
+            if (error.status !== 409 && error.status !== 404) throw error;
+            await this.mergeOnline(await this.readOnline());
             continue;
           }
         }
@@ -254,7 +297,7 @@ function deckChanges(previous, next) {
 }
 
 export async function requestLibrary(path, method = 'GET', payload) {
-  const options = { method, signal: AbortSignal.timeout(15_000) };
+  const options = { method, cache: 'no-store', signal: AbortSignal.timeout(15_000) };
   if (payload !== undefined) {
     options.headers = { 'Content-Type': 'application/json' };
     options.body = JSON.stringify(payload);

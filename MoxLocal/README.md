@@ -24,7 +24,7 @@ Open [http://127.0.0.1:4173](http://127.0.0.1:4173) in your browser. The Flask b
 
 ## Storage
 
-Each edit saves a copy of the profile’s decks, cards and notes in browser localStorage before the SQLite request. Use the same site address and Chrome profile. After a free host resets SQLite, open each profile you want to restore. The app recreates missing profiles and saves their browser copies back to SQLite. If the service resets while you are editing, reload when prompted. Deck edits carry a timestamp. If a browser edit conflicts with an online edit, compare the timestamps, notes and card changes and choose the version to keep.
+Each edit saves a copy of the profile’s decks, cards and notes in browser localStorage before the SQLite request. Use the same site address and Chrome profile. Each browser keeps a copy of the profiles it opens. The app checks for server changes when you open a profile and periodically while that profile is visible. After a free host resets SQLite, reconnecting browsers restore missing profiles and merge their saved decks with decks already recovered by others. Deck edits carry a timestamp. If a browser edit conflicts with an online edit, compare the timestamps, notes and card changes and choose the version to keep.
 
 Check the save status. If browser storage is full or disabled, export your decks before a server reset. Clearing site data, changing domains or closing an incognito session can remove access to browser copies. Anyone using that browser profile can read them. Keep separate backups for important decks.
 
@@ -34,7 +34,7 @@ When upgrading, open MoxLocal once from the original browser profile at the same
 
 Alex, Kevin and Guest are built-in profiles. Guest saves decks like the other profiles. Choose **Default** to open decks saved before profiles were introduced. Use **Create profile** for a separate deck library and **Switch profile** to change libraries. Each browser tab or window keeps its own profile and selected deck. Multiple windows can edit different decks in the same profile. If two windows edit the same deck, the app asks which version to keep.
 
-The **Visual** view uses small Scryfall thumbnails. Chrome loads them directly from Scryfall by default. Select **Load thumbnails through server** to use Flask’s thumbnail cache. The setting is saved in this browser’s localStorage. Opening an individual card still shows the larger image.
+**Visual**, **Sample hand** and **Find a card** use small Scryfall thumbnails. Chrome loads them directly from Scryfall by default. Select **Load thumbnails through server** to use Flask’s thumbnail cache. The setting is saved in this browser’s localStorage. Opening an individual card still shows the larger image.
 
 The frontend uses `DeckLibraryClient` to read and save through the Flask library API. The API uses `DeckRepository` for SQLite access. Saved card details remain available without internet access while MoxLocal is running. Search, decklist card lookups, printing lookup, and uncached card images require a connection to Scryfall.
 

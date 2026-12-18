@@ -19,6 +19,8 @@ let searchController;
 let searchParams;
 let warmedPreviews = '';
 let thumbnailLoads;
+let searchThumbnailLoads;
+let searchCards = [];
 
 function tabSetting(key, value) {
   try {
@@ -229,7 +231,6 @@ function render() {
     control.setAttribute('aria-pressed', String(name === view));
     return control;
   }));
-  byId('thumbnail-setting').hidden = view !== 'Visual';
   byId('export').disabled = deck.entries.length === 0;
   if (view === 'Notes') {
     const notes = element('textarea', { class: 'notes-field', 'aria-label': 'Deck notes', placeholder: 'Game plan, card swaps, matchup notes…' });
@@ -258,15 +259,7 @@ function updateDeck(change) {
 function renderBoard(deck, summary) {
   thumbnailLoads?.abort();
   thumbnailLoads = new AbortController();
-  const signal = thumbnailLoads.signal;
-  const observer = new IntersectionObserver(entries => {
-    for (const { target, isIntersecting } of entries) {
-      if (!isIntersecting) continue;
-      observer.unobserve(target);
-      loadThumbnail(target, signal);
-    }
-  }, { rootMargin: '250px' });
-  signal.addEventListener('abort', () => observer.disconnect(), { once: true });
+  const thumbnails = thumbnailLoader(thumbnailLoads.signal);
   const zones = element('div', { class: 'zones', 'aria-label': 'Deck zone' }, Object.entries(BOARDS).map(([key, name]) => {
     const control = button([name, element('span', {}, String(summary.counts[key]))], () => {
       board = key;
@@ -320,8 +313,31 @@ function renderBoard(deck, summary) {
       pane.append(element('h3', { class: 'group-title' }, title + ' · ' + quantity));
     }
     pane.append(element('ul', { class: view === 'Visual' ? 'visual-grid board-list' : 'board-list' },
-      rows.map(entry => renderEntry(entry, eager.has(entry.id), observer, signal))));
+      rows.map(entry => renderEntry(entry, eager.has(entry.id), thumbnails))));
   }
+}
+
+function thumbnailLoader(signal) {
+  const observer = new IntersectionObserver(entries => {
+    for (const { target, isIntersecting } of entries) {
+      if (!isIntersecting) continue;
+      observer.unobserve(target);
+      loadThumbnail(target, signal);
+    }
+  }, { rootMargin: '250px' });
+  signal.addEventListener('abort', () => observer.disconnect(), { once: true });
+  return (card, className, eager) => {
+    const key = serverThumbnails.checked ? thumbnailKey(card) : null;
+    const face = card.images[0];
+    const src = serverThumbnails.checked
+      ? key && '/api/thumbnails/' + key
+      : safeUrl(face?.small || face?.normal, ['scryfall.io', 'scryfall.com']);
+    if (!src) return element('div', { class: className + ' image-placeholder' }, card.name);
+    const picture = element('img', { 'data-thumbnail': src, class: className, alt: card.name });
+    if (eager) loadThumbnail(picture, signal);
+    else observer.observe(picture);
+    return picture;
+  };
 }
 
 async function loadThumbnail(picture, signal) {
@@ -336,14 +352,14 @@ async function loadThumbnail(picture, signal) {
     await picture.decode();
   } catch {
     if (!signal.aborted) {
-      picture.replaceWith(element('div', { class: 'card-image image-placeholder' }, picture.alt));
+      picture.replaceWith(element('div', { class: picture.className + ' image-placeholder' }, picture.alt));
     }
   } finally {
     if (objectUrl) URL.revokeObjectURL(objectUrl);
   }
 }
 
-function renderEntry(entry, eager, observer, signal) {
+function renderEntry(entry, eager, thumbnails) {
   const { card, id } = entry;
   const preview = () => showCard(card, entry);
   const editQuantity = (delta, control) => {
@@ -362,20 +378,7 @@ function renderEntry(entry, eager, observer, signal) {
     element('span', { class: 'quantity', 'aria-label': 'Quantity' }, String(entry.quantity)), more);
   const name = button(card.name, preview, 'card-name');
   if (view === 'Visual') {
-    const throughServer = serverThumbnails.checked;
-    const key = throughServer ? thumbnailKey(card) : null;
-    const face = card.images[0];
-    const src = throughServer
-      ? key && '/api/thumbnails/' + key
-      : safeUrl(face?.small || face?.normal, ['scryfall.io', 'scryfall.com']);
-    const picture = src
-      ? element('img', { 'data-thumbnail': src, class: 'card-image', alt: card.name })
-      : element('div', { class: 'card-image image-placeholder' }, card.name);
-    if (src) {
-      if (eager) loadThumbnail(picture, signal);
-      else observer.observe(picture);
-    }
-    const artwork = button(picture, preview, 'card-name');
+    const artwork = button(thumbnails(card, 'card-image', eager), preview, 'card-name');
     return element('li', { class: 'visual-card', id: 'entry-' + id }, artwork, name, actions);
   }
   return element('li', { class: 'card-row', id: 'entry-' + id },
@@ -422,8 +425,11 @@ function renderHand(deck) {
     pane.append(element('p', { class: 'empty-state muted' }, 'Add cards to the main deck to draw an opening hand.'));
     return;
   }
+  thumbnailLoads?.abort();
+  thumbnailLoads = new AbortController();
+  const thumbnails = thumbnailLoader(thumbnailLoads.signal);
   pane.append(element('div', { class: 'sample-grid' }, hand.map(card =>
-    button([image(card.images[0]?.normal, 'card-image'), element('span', {}, card.name)], () => showCard(card), 'card-name'))));
+    button([thumbnails(card, 'card-image', true), element('span', {}, card.name)], () => showCard(card), 'card-name'))));
 }
 
 async function api(path, options) {
@@ -435,6 +441,8 @@ async function api(path, options) {
 }
 
 function renderSuggestions() {
+  searchCards = [];
+  searchThumbnailLoads?.abort();
   byId('search-status').textContent = 'Try a card name or a Scryfall query.';
   byId('search-results').replaceChildren(element('div', { class: 'suggestions' },
     ['Sol Ring', 't:land c:g', 't:creature mv<=2'].map(query => button(query, () => {
@@ -465,24 +473,16 @@ async function search(page) {
   const results = byId('search-results');
   const pagination = byId('search-pagination');
   status.textContent = 'Searching Scryfall…';
+  searchCards = [];
+  searchThumbnailLoads?.abort();
   results.replaceChildren();
   pagination.hidden = true;
   try {
     const data = await api('/api/search?' + new URLSearchParams({ ...searchParams, page }), { signal: controller.signal });
     if (controller.signal.aborted) return;
     status.textContent = new Intl.NumberFormat().format(data.total_cards ?? data.data.length) + ' matches';
-    results.append(element('ul', { class: 'search-list' }, data.data.map(raw => {
-      const card = normalizeCard(raw);
-      const add = button('+', () => {
-        const target = byId('target').value;
-        updateDeck(deck => addCard(deck, target, card));
-        status.textContent = 'Added ' + card.name + ' to ' + BOARDS[target].toLowerCase() + '.';
-      }, 'button square', 'Add ' + card.name);
-      return element('li', { class: 'search-row' },
-        image(card.images[0]?.art, 'search-thumb'),
-        element('div', { class: 'row-text' }, button(card.name, () => showCard(card), 'card-name'),
-          element('small', {}, card.type)), add);
-    })));
+    searchCards = data.data.map(normalizeCard);
+    renderSearchCards();
     results.scrollTop = 0;
     if (page > 1 || data.has_more) {
       const previous = button('Previous', () => search(page - 1));
@@ -497,6 +497,25 @@ async function search(page) {
     status.textContent = error.status === 404 ? 'No cards match this query.' : error.message;
   }
 }
+
+function renderSearchCards() {
+  searchThumbnailLoads?.abort();
+  searchThumbnailLoads = new AbortController();
+  const thumbnails = thumbnailLoader(searchThumbnailLoads.signal);
+  const status = byId('search-status');
+  byId('search-results').replaceChildren(element('ul', { class: 'search-list' }, searchCards.map(card => {
+    const add = button('+', () => {
+      const target = byId('target').value;
+      updateDeck(deck => addCard(deck, target, card));
+      status.textContent = 'Added ' + card.name + ' to ' + BOARDS[target].toLowerCase() + '.';
+    }, 'button square', 'Add ' + card.name);
+    return element('li', { class: 'search-row' },
+      thumbnails(card, 'search-thumb'),
+      element('div', { class: 'row-text' }, button(card.name, () => showCard(card), 'card-name'),
+        element('small', {}, card.type)), add);
+  })));
+}
+
 
 function compareDecks(browser, online) {
   const rows = [];
@@ -826,7 +845,7 @@ byId('profile-form').addEventListener('submit', async event => {
   }
 });
 byId('switch-profile').addEventListener('click', () => {
-  if (library.hasUnsavedChanges) {
+  if (library.saving || library.hasUnsavedChanges) {
     if (library.saving) byId('save-status').textContent = 'Saving changes. Try switching again in a moment.';
     return;
   }
@@ -834,7 +853,16 @@ byId('switch-profile').addEventListener('click', () => {
 });
 byId('retry-load').addEventListener('click', () => retryLoad());
 byId('choose-another-profile').addEventListener('click', () => openProfiles());
-byId('retry-save').addEventListener('click', () => library.flush());
+byId('retry-save').addEventListener('click', () => library.refresh());
+function refreshOpenProfile() {
+  if (!library || byId('shell').hidden || document.hidden || document.querySelector('dialog[open]')) return;
+  if (document.activeElement?.matches('textarea, input:not([type="checkbox"])')) return;
+  library.refresh();
+}
+window.addEventListener('online', refreshOpenProfile);
+window.addEventListener('focus', refreshOpenProfile);
+document.addEventListener('visibilitychange', refreshOpenProfile);
+setInterval(refreshOpenProfile, 30_000);
 window.addEventListener('beforeunload', event => {
   if (library?.hasUnsavedChanges) event.preventDefault();
 });
@@ -856,5 +884,6 @@ serverThumbnails.addEventListener('change', () => {
   }
   warmedPreviews = '';
   render();
+  if (searchCards.length) renderSearchCards();
 });
 openProfiles(true);
