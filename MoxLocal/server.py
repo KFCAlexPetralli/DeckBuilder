@@ -20,6 +20,7 @@ from card_thumbnails import ThumbnailCache, create_thumbnail_blueprint
 
 from deck_repository import DeckRepository
 from library_api import create_library_blueprint
+from riftbound_api import create_riftbound_blueprint
 
 
 APP_DIR = Path(__file__).resolve().parent
@@ -27,6 +28,8 @@ DEFAULT_PORT = 4173
 STATIC_FILES = {
     "index.html": "text/html",
     "app.mjs": "text/javascript",
+    "riftbound.mjs": "text/javascript",
+    "riftbound.html": "text/html",
     "deck.mjs": "text/javascript",
     "library-client.mjs": "text/javascript",
     "style.css": "text/css",
@@ -186,6 +189,8 @@ def create_app(scryfall=None, database_path=None):
         database_path or os.environ.get("MOXLOCAL_DB_PATH") or APP_DIR / "instance" / "moxlocal.sqlite3"
     )
     app.register_blueprint(create_library_blueprint(repository))
+    riftbound_path = repository.path.with_name(repository.path.name + ".riftbound")
+    app.register_blueprint(create_riftbound_blueprint(repository, riftbound_path, build_opener(NoRedirects())))
     app.register_blueprint(create_thumbnail_blueprint(ThumbnailCache(build_opener(NoRedirects()))))
 
     def json_response(body, status=200):
@@ -217,22 +222,26 @@ def create_app(scryfall=None, database_path=None):
         if not access_key or request.endpoint == "login" or request.path in ("/style.css", "/mark.svg"):
             return
         if not session.get("authenticated"):
+            if request.path in ("/riftbound", "/riftbound.html"):
+                return redirect("/login?workspace=riftbound")
             if request.path in ("/", "/index.html"):
                 return redirect("/login")
             return json_response({"details": "Sign in again to access your decks."}, 401)
 
     @app.route("/login", methods=["GET", "POST"])
     def login():
+        riftbound = request.args.get("workspace") == "riftbound"
+        destination = "/riftbound" if riftbound else "/"
         if not access_key or session.get("authenticated"):
-            return redirect("/")
+            return redirect(destination)
         if request.method == "POST":
             if compare_digest(request.form.get("key", "").encode("utf-8"), access_key):
                 session.clear()
                 session["authenticated"] = True
                 session.permanent = request.form.get("remember") == "on"
-                return redirect("/", code=303)
-            return render_template("login.html", failed=True), 401
-        return render_template("login.html", failed=False)
+                return redirect(destination, code=303)
+            return render_template("login.html", failed=True, riftbound=riftbound), 401
+        return render_template("login.html", failed=False, riftbound=riftbound)
 
     @app.post("/logout")
     def logout():
@@ -304,6 +313,10 @@ def create_app(scryfall=None, database_path=None):
         except ValueError:
             return json_response({"details": "Invalid card identifiers."}, 400)
         return relay("/cards/collection", json.dumps({"identifiers": cleaned}).encode("utf-8"))
+
+    @app.get("/riftbound")
+    def riftbound_page():
+        return frontend("riftbound.html")
 
     @app.get("/")
     @app.get("/<name>")

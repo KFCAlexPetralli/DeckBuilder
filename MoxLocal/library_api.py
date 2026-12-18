@@ -30,14 +30,14 @@ def _valid_card(card):
     )
 
 
-def _validate_decks(decks):
+def _validate_decks(decks, *, formats=FORMATS, boards=BOARDS, valid_card=_valid_card):
     ids = set()
     for deck in decks:
         if (
             not isinstance(deck, dict)
             or any(not isinstance(deck.get(field), str) for field in ("id", "name", "notes", "format"))
             or not deck["id"] or not deck["name"].strip()
-            or deck["id"] in ids or deck["format"] not in FORMATS
+            or deck["id"] in ids or deck["format"] not in formats
             or not isinstance(deck.get("entries"), list)
         ):
             raise ValueError("Invalid deck in library.")
@@ -47,9 +47,9 @@ def _validate_decks(decks):
             if (
                 not isinstance(entry, dict)
                 or not isinstance(entry.get("id"), str) or not entry["id"] or entry["id"] in entry_ids
-                or not isinstance(entry.get("board"), str) or entry["board"] not in BOARDS
+                or not isinstance(entry.get("board"), str) or entry["board"] not in boards
                 or type(entry.get("quantity")) is not int or not 0 < entry["quantity"] <= 9_007_199_254_740_991
-                or not _valid_card(entry.get("card"))
+                or not valid_card(entry.get("card"))
             ):
                 raise ValueError("Invalid card entry in library.")
             tags = entry.get("tags", [])
@@ -76,6 +76,26 @@ def _library_payload():
     if (ids and (not isinstance(active, str) or active not in ids)) or (not ids and active is not None):
         raise ValueError("Invalid active deck.")
     return payload
+
+
+def apply_profile_changes(repository, profile_id, validate_decks):
+    payload = request.get_json(silent=True)
+    changes = payload.get("changes") if isinstance(payload, dict) else None
+    if not isinstance(changes, list) or not changes:
+        raise ValueError("Expected deck changes.")
+    ids = set()
+    for change in changes:
+        if not isinstance(change, dict) or not {"id", "before", "after"} <= change.keys():
+            raise ValueError("Invalid deck change.")
+        deck_id = change["id"]
+        if not isinstance(deck_id, str) or not deck_id or deck_id in ids:
+            raise ValueError("Invalid deck ID.")
+        ids.add(deck_id)
+        for deck in (change["before"], change["after"]):
+            if deck is not None and validate_decks([deck]) != {deck_id}:
+                raise ValueError("Deck ID does not match its change.")
+    repository.apply_changes(profile_id, changes, payload.get("database"))
+    return "", 204
 
 
 def create_library_blueprint(repository):
@@ -124,23 +144,7 @@ def create_library_blueprint(repository):
 
     @api.patch("/profiles/<profile_id>")
     def save_profile(profile_id):
-        payload = request.get_json(silent=True)
-        changes = payload.get("changes") if isinstance(payload, dict) else None
-        if not isinstance(changes, list) or not changes:
-            raise ValueError("Expected deck changes.")
-        ids = set()
-        for change in changes:
-            if not isinstance(change, dict) or not {"id", "before", "after"} <= change.keys():
-                raise ValueError("Invalid deck change.")
-            deck_id = change["id"]
-            if not isinstance(deck_id, str) or not deck_id or deck_id in ids:
-                raise ValueError("Invalid deck ID.")
-            ids.add(deck_id)
-            for deck in (change["before"], change["after"]):
-                if deck is not None and _validate_decks([deck]) != {deck_id}:
-                    raise ValueError("Deck ID does not match its change.")
-        repository.apply_changes(profile_id, changes, payload.get("database"))
-        return "", 204
+        return apply_profile_changes(repository, profile_id, _validate_decks)
 
     @api.errorhandler(ValueError)
     def invalid_payload(error):

@@ -11,7 +11,7 @@
   <main class="startup">
     <h1>DeckBuilder</h1>
     <p>Enter your access key to choose a profile.</p>
-    <form class="dialog-form" action="/login" method="post">
+    <form class="dialog-form" action="/login{% if riftbound %}?workspace=riftbound{% endif %}" method="post">
       <label for="key">Access key</label>
       <input type="password" name="key" id="key" autocomplete="current-password" required autofocus>
       <div><input id="remember" type="checkbox" name="remember" {% if request.form.get('remember') == 'on' %}checked{% endif %}>

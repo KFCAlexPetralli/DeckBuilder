@@ -22,6 +22,10 @@ Open [http://127.0.0.1:4173](http://127.0.0.1:4173) in your browser. The Flask b
 - Paste a text list using **Import**. Lists can include `Commander`, `Deck`, `Sideboard`, and `Maybeboard` headers. Use a quantity and card name on each line, optionally followed by a set and collector number, such as `1 Sol Ring (CMM) 410`. **Export** copies or downloads the list with zones and printings.
 - Use **Stats** for mana curve, land counts, EUR estimates, and basic format checks based on card legality, deck size, and commander color identity. Use **Sample hand** to draw up to seven cards from the main deck.
 
+## Riftbound
+
+Choose **Riftbound** or **Magic** in the game navigation. Both use the same sign-in and profiles. Riftbound has its own SQLite database and browser backups, so deck writes and recovery are independent of Magic. It uses Riftcodex for card search and supports separate legend, chosen champion, main deck, rune, battlefield and sideboard zones. The editor organizes zones and counts cards without enforcing tournament legality.
+
 ## Moxfield
 
 Open **Moxfield** in the deck toolbar and paste an accessible Moxfield deck link. **Save link** stores it with this deck. **Synchronize** updates the deck name and replaces the local card list using Moxfield’s commander, main, sideboard and maybeboard zones. Companions go in the sideboard. Deck notes and tags on matching printings in the same zone stay with the local deck. The app reads Moxfield only when you click **Synchronize**.

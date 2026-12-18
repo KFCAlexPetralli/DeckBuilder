@@ -3,10 +3,10 @@ const MIGRATED_KEY = 'moxlocal.library.sqlite-imported';
 
 const PREFIX = 'moxlocal.backup.v2.';
 
-function readBackup(key) {
+function readBackup(key, prefix = PREFIX) {
   try {
     const data = JSON.parse(localStorage.getItem(key));
-    if (data && PREFIX + data.profile.id === key && Array.isArray(data.decks)
+    if (data && prefix + data.profile.id === key && Array.isArray(data.decks)
         && data.decks.every(deck => deck?.id && Array.isArray(deck.entries))
         && Array.isArray(data.pending)) return data;
   } catch {
@@ -14,18 +14,18 @@ function readBackup(key) {
   }
 }
 
-export function includeBackups(profiles) {
+export function includeBackups(profiles, prefix = PREFIX) {
   try {
     for (const key of Object.keys(localStorage)) {
-      if (!key.startsWith(PREFIX)) continue;
-      const profile = readBackup(key)?.profile;
+      if (!key.startsWith(prefix)) continue;
+      const profile = readBackup(key, prefix)?.profile;
       if (profile && !profiles.some(item => item.id === profile.id)) {
         // A pre-existing custom profile may now have a built-in ID after a reset.
         const builtIn = profiles.find(item => ['alex', 'kevin', 'guest'].includes(item.id)
           && item.id === profile.name.toLowerCase());
-        if (builtIn && !readBackup(PREFIX + builtIn.id)) {
-          const backup = readBackup(key);
-          localStorage.setItem(PREFIX + builtIn.id, JSON.stringify({ ...backup, profile: builtIn }));
+        if (builtIn && !readBackup(prefix + builtIn.id, prefix)) {
+          const backup = readBackup(key, prefix);
+          localStorage.setItem(prefix + builtIn.id, JSON.stringify({ ...backup, profile: builtIn }));
           localStorage.removeItem(key);
         } else {
           profiles.push({ ...profile, restore: true });
@@ -77,10 +77,15 @@ async function reconcile(library, backup, chooseVersion) {
 }
 
 export class DeckLibraryClient {
-  constructor(profile, onStatus, chooseVersion, onReconciled) {
+  constructor(profile, onStatus, chooseVersion, onReconciled, {
+    prefix = PREFIX, api = '/api/library', migrateLegacy = true,
+  } = {}) {
     this.profile = { id: profile.id, name: profile.name };
     this.restore = profile.restore;
-    this.key = PREFIX + profile.id;
+    this.key = prefix + profile.id;
+    this.prefix = prefix;
+    this.api = api;
+    this.migrateLegacy = migrateLegacy;
     this.onStatus = onStatus;
     this.chooseVersion = chooseVersion;
     this.onReconciled = onReconciled;
@@ -97,7 +102,7 @@ export class DeckLibraryClient {
 
   select(active) {
     this.active = active;
-    const backup = readBackup(this.key);
+    const backup = readBackup(this.key, this.prefix);
     if (backup) this.write({ ...backup, active });
   }
 
@@ -112,7 +117,7 @@ export class DeckLibraryClient {
 
   // Merge only this tab's edits, preserving other tabs' decks and pending writes.
   backup(decks, initial = false) {
-    const old = !initial && readBackup(this.key);
+    const old = !initial && readBackup(this.key, this.prefix);
     const items = new Map((old ? old.decks : decks).map(deck => [deck.id, deck]));
     const pending = new Map((old ? old.pending : []).map(item => [item.id, item.before]));
     if (old) {
@@ -135,14 +140,14 @@ export class DeckLibraryClient {
   }
 
   async load() {
-    const backup = readBackup(this.key);
+    const backup = readBackup(this.key, this.prefix);
     if (this.restore && backup) {
       await this.restoreProfile();
       this.restore = false;
     }
     let legacy;
     try {
-      if (this.profile.id === 'default' && !localStorage.getItem(MIGRATED_KEY)) {
+      if (this.migrateLegacy && this.profile.id === 'default' && !localStorage.getItem(MIGRATED_KEY)) {
         legacy = JSON.parse(localStorage.getItem(LEGACY_KEY));
       }
     } catch {
@@ -150,7 +155,7 @@ export class DeckLibraryClient {
     }
     const library = legacy?.decks?.length
       ? await requestLibrary('/import', 'POST', legacy)
-      : await requestLibrary(this.profilePath);
+      : await requestLibrary(this.profilePath, undefined, undefined, this.api);
     if (legacy?.decks?.length) {
       try {
         localStorage.setItem(MIGRATED_KEY, '1');
@@ -195,17 +200,17 @@ export class DeckLibraryClient {
     } catch (error) {
       if (error.status !== 409) throw error;
       // Another browser may have just restored this same profile.
-      await requestLibrary(this.profilePath);
+      await requestLibrary(this.profilePath, undefined, undefined, this.api);
     }
   }
 
   async readOnline() {
     try {
-      return await requestLibrary(this.profilePath);
+      return await requestLibrary(this.profilePath, undefined, undefined, this.api);
     } catch (error) {
       if (error.status !== 404 || !/^[0-9a-f]{32}$/.test(this.profile.id)) throw error;
       await this.restoreProfile();
-      return requestLibrary(this.profilePath);
+      return requestLibrary(this.profilePath, undefined, undefined, this.api);
     }
   }
 
@@ -263,7 +268,7 @@ export class DeckLibraryClient {
         const changes = deckChanges(this.saved, this.pending);
         if (changes.length) {
           try {
-            await requestLibrary(this.profilePath, 'PATCH', { changes, database: this.database });
+            await requestLibrary(this.profilePath, 'PATCH', { changes, database: this.database }, this.api);
           } catch (error) {
             if (error.status !== 409 && error.status !== 404) throw error;
             await this.mergeOnline(await this.readOnline());
@@ -296,13 +301,13 @@ function deckChanges(previous, next) {
     .filter(change => !same(change.before, change.after));
 }
 
-export async function requestLibrary(path, method = 'GET', payload) {
+export async function requestLibrary(path, method = 'GET', payload, api = '/api/library') {
   const options = { method, cache: 'no-store', signal: AbortSignal.timeout(15_000) };
   if (payload !== undefined) {
     options.headers = { 'Content-Type': 'application/json' };
     options.body = JSON.stringify(payload);
   }
-  const response = await fetch('/api/library' + path, options);
+  const response = await fetch(api + path, options);
   if (response.status === 401) window.dispatchEvent(new Event('session-expired'));
   if (response.status === 204) return;
   const data = await response.json();

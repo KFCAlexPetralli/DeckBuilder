@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Riftbound · DeckBuilder</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/riftbound.mjs"></script>
+</head>
+<body class="riftbound">
+  <section id="rift-start" class="startup">
+    <nav class="game-links" aria-label="Deck builders"><a href="/">Magic</a><span aria-current="page">Riftbound</span></nav>
+    <h1>Riftbound</h1>
+    <p id="rift-start-status" role="status">Loading profiles…</p>
+    <div id="rift-profiles" class="profile-list"></div>
+    <form id="rift-create-profile" class="dialog-form" hidden>
+      <label>New profile name <input name="profile" required maxlength="60"></label>
+      <button class="button">Create profile</button>
+    </form>
+  </section>
+  <div id="rift-shell" class="shell" hidden>
+    <aside class="sidebar" aria-label="Riftbound library">
+      <header class="brand"><div><strong>Riftbound</strong><small>DeckBuilder</small></div></header>
+      <nav class="game-links" aria-label="Deck builders"><a href="/">Magic</a><span aria-current="page">Riftbound</span></nav>
+      <button id="rift-switch" class="new-deck" type="button">Switch profile</button>
+      <div class="library-head"><h2>Your Riftbound decks</h2></div>
+      <nav id="rift-decks" aria-label="Saved Riftbound decks"></nav>
+      <button id="rift-new" class="new-deck" type="button">＋ New deck</button>
+      <footer class="sidebar-footer">
+        <span id="rift-save" role="status"></span>
+        <button id="rift-retry" class="button" type="button" hidden>Retry sync</button>
+        <a href="https://riftcodex.com/" target="_blank" rel="noopener noreferrer">Card data by Riftcodex ↗</a>
+      </footer>
+    </aside>
+    <main>
+      <header class="cover">
+        <div class="cover-content">
+          <span id="rift-profile" class="format-label"></span>
+          <h1 id="rift-title">Your Riftbound decks</h1>
+          <div id="rift-count" class="cover-meta"></div>
+        </div>
+      </header>
+      <section class="workspace" aria-label="Riftbound deck editor">
+        <div class="deck-panel">
+          <div class="toolbar">
+            <div id="rift-views" class="views"></div>
+            <div class="toolbar-actions">
+              <button id="rift-rename" class="button" type="button">Rename</button>
+              <button id="rift-copy" class="button" type="button">Copy decklist</button>
+              <button id="rift-delete" class="button" type="button">Delete deck</button>
+            </div>
+          </div>
+          <div id="rift-board" class="rift-board"></div>
+        </div>
+        <aside class="finder" aria-labelledby="rift-find-title">
+          <div class="finder-head">
+            <h2 id="rift-find-title">Find Riftbound cards</h2>
+            <form id="rift-search" class="rift-search">
+              <label class="sr-only" for="rift-query">Card name</label>
+              <input id="rift-query" type="search" placeholder="Search card names" maxlength="100">
+              <button class="button primary">Search</button>
+            </form>
+            <label class="add-label rift-add">Add to <select id="rift-destination"></select></label>
+          </div>
+          <p id="rift-search-status" class="rift-status" role="status"></p>
+          <div id="rift-results" class="rift-results"></div>
+          <div id="rift-pages" class="pagination"></div>
+        </aside>
+      </section>
+    </main>
+  </div>
+  <dialog id="rift-dialog" aria-labelledby="rift-dialog-title"></dialog>
+  <dialog id="rift-conflict" aria-labelledby="rift-conflict-title"></dialog>
+</body>
+</html>

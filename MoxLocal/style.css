@@ -200,3 +200,17 @@ dialog::backdrop { background: #122019a6; }
 
 .board-order-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .board-order-controls label, #sort-status { font-size: 12px; }
+
+.game-links { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-block: 9px; font-size: 13px; }
+.game-links [aria-current] { font-weight: 700; }
+.rift-board { padding: 12px; }
+.rift-search { display: flex; gap: 6px; margin-block: 12px; }
+.rift-search input { min-width: 0; flex: 1; }
+.rift-search-image { width: 36px; max-height: 48px; object-fit: contain; }
+.rift-card-image { width: 100%; max-width: 290px; aspect-ratio: 488 / 680; object-fit: contain; border-radius: 8px; }
+.rift-status { padding: 0 12px; color: var(--muted); }
+.rift-results { max-height: 620px; overflow: auto; }
+.rift-conflict-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-block: 12px; }
+.rift-conflict-grid pre { margin-top: 6px; }
+
+.riftbound .card-row { grid-template-columns: minmax(0, 1fr) auto; }
