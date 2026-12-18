@@ -24,7 +24,7 @@ Open [http://127.0.0.1:4173](http://127.0.0.1:4173) in your browser. The Flask b
 
 ## Storage
 
-Each edit saves a copy of the profile’s decks, cards and notes in browser localStorage before the SQLite request. Use the same site address and Chrome profile. After a free host resets SQLite, open each profile you want to restore. The app recreates missing profiles and saves their browser copies back to SQLite. If the service resets while you are editing, reload when prompted. Unsynced edits that conflict with a newer server deck appear as a separate recovered deck.
+Each edit saves a copy of the profile’s decks, cards and notes in browser localStorage before the SQLite request. Use the same site address and Chrome profile. After a free host resets SQLite, open each profile you want to restore. The app recreates missing profiles and saves their browser copies back to SQLite. If the service resets while you are editing, reload when prompted. Deck edits carry a timestamp. If a browser edit conflicts with an online edit, compare the timestamps, notes and card changes and choose the version to keep.
 
 Check the save status. If browser storage is full or disabled, export your decks before a server reset. Clearing site data, changing domains or closing an incognito session can remove access to browser copies. Anyone using that browser profile can read them. Keep separate backups for important decks.
 
@@ -32,7 +32,7 @@ Decks, notes, and saved card details are stored in the SQLite file `instance/mox
 
 When upgrading, open MoxLocal once from the original browser profile at the same address you previously used. The app imports that browser’s old deck library into SQLite, keeping existing SQLite decks with matching IDs. You can then open the SQLite library from another browser profile on the same machine.
 
-Alex, Kevin and Guest are built-in profiles. Guest saves decks like the other profiles. Choose **Default** to open decks saved before profiles were introduced. Use **Create profile** for a separate deck library and **Switch profile** to change libraries. Each browser tab or window keeps its own profile and selected deck. Multiple windows can edit different decks in the same profile. If two windows edit the same deck, the later conflicting save is flagged.
+Alex, Kevin and Guest are built-in profiles. Guest saves decks like the other profiles. Choose **Default** to open decks saved before profiles were introduced. Use **Create profile** for a separate deck library and **Switch profile** to change libraries. Each browser tab or window keeps its own profile and selected deck. Multiple windows can edit different decks in the same profile. If two windows edit the same deck, the app asks which version to keep.
 
 The **Visual** view uses small Scryfall thumbnails. Flask starts loading the first thumbnails for the selected section in the background and caches downloaded images in memory. Opening an individual card still shows the larger image.
 

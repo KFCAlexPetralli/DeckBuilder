@@ -61,6 +61,9 @@ async function openLibrary(profile) {
     library = new DeckLibraryClient(profile, (message, canRetry = false) => {
       byId('save-status').textContent = message;
       byId('retry-save').hidden = !canRetry;
+    }, chooseDeckVersion, decks => {
+      state.decks = decks.length ? decks : [newDeck()];
+      selectDeck(state.decks.find(deck => deck.id === state.active)?.id ?? state.decks[0].id);
     });
     state = await library.load();
     if (!state.decks.length) state.decks.push(newDeck());
@@ -449,6 +452,69 @@ async function search(page) {
   }
 }
 
+function compareDecks(browser, online) {
+  const rows = [];
+  for (const [label, field] of [['Name', 'name'], ['Format', 'format'], ['Notes', 'notes']]) {
+    if (browser?.[field] !== online?.[field]) {
+      rows.push([label, browser?.[field] || '—', online?.[field] || '—']);
+    }
+  }
+  const cardCounts = deck => {
+    const cards = new Map();
+    for (const { card, board, quantity } of deck?.entries ?? []) {
+      const key = JSON.stringify([card.id, board]);
+      const printing = [card.set?.toUpperCase(), card.number].filter(Boolean).join(' ');
+      const label = [card.name, printing, BOARDS[board]].filter(Boolean).join(' · ');
+      cards.set(key, { label, quantity: (cards.get(key)?.quantity ?? 0) + quantity });
+    }
+    return cards;
+  };
+  const localCards = cardCounts(browser);
+  const serverCards = cardCounts(online);
+  for (const key of new Set([...localCards.keys(), ...serverCards.keys()])) {
+    const local = localCards.get(key);
+    const server = serverCards.get(key);
+    if (local?.quantity !== server?.quantity) {
+      rows.push([local?.label ?? server.label, String(local?.quantity ?? 0), String(server?.quantity ?? 0)]);
+    }
+  }
+  return rows;
+}
+
+function chooseDeckVersion(browser, online) {
+  const prompt = byId('deck-conflict');
+  const timestamp = deck => {
+    if (!deck) return 'Deleted or missing';
+    const date = new Date(deck.updatedAt);
+    return Number.isFinite(date.getTime()) ? date.toLocaleString() : 'Save time unavailable';
+  };
+  const rows = compareDecks(browser, online);
+  const table = element('table', { class: 'deck-comparison' },
+    element('thead', {}, element('tr', {},
+      element('th', { scope: 'col' }, 'Difference'),
+      element('th', { scope: 'col' }, 'Browser'),
+      element('th', { scope: 'col' }, 'Online'))),
+    element('tbody', {},
+      [['Last edited', timestamp(browser), timestamp(online)], ...rows].map(([label, local, server]) =>
+        element('tr', {}, element('th', { scope: 'row' }, label),
+          element('td', {}, local), element('td', {}, server)))));
+  return new Promise(resolve => {
+    const choose = version => {
+      prompt.close();
+      resolve(version);
+    };
+    prompt.replaceChildren(
+      element('h2', { id: 'deck-conflict-title' }, 'Choose a version of ' + (browser ?? online).name),
+      element('p', {}, 'This deck has conflicting changes. Your choice will be saved in both places.'),
+      table,
+      rows.length ? null : element('p', {}, 'Card details or deck ordering differ.'),
+      element('div', { class: 'dialog-actions' },
+        button(browser ? 'Keep browser version' : 'Keep browser deletion', () => choose('browser')),
+        button(online ? 'Keep online version' : 'Keep online deletion', () => choose('online'))));
+    prompt.showModal();
+  });
+}
+
 function openDialog(title, content) {
   const body = byId('dialog-body');
   body.replaceChildren(
@@ -726,6 +792,7 @@ byId('retry-save').addEventListener('click', () => library.flush());
 window.addEventListener('beforeunload', event => {
   if (library?.hasUnsavedChanges) event.preventDefault();
 });
+byId('deck-conflict').addEventListener('cancel', event => event.preventDefault());
 window.addEventListener('session-expired', () => {
   const prompt = byId('expired');
   if (!prompt.open) prompt.showModal();

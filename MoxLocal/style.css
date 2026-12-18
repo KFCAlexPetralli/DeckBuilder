@@ -172,3 +172,13 @@ dialog::backdrop { background: #122019a6; }
   .toolbar { padding: 9px; }
   #deck-pane { padding: 11px; }
 }
+
+#deck-conflict { width: min(720px, calc(100% - 22px)); overflow-wrap: anywhere; }
+.deck-comparison { width: 100%; table-layout: fixed; border-collapse: collapse; margin: 12px 0; }
+.deck-comparison th, .deck-comparison td {
+  text-align: left;
+  vertical-align: top;
+  border-bottom: 1px solid var(--line);
+  padding: 6px;
+  white-space: pre-wrap;
+}

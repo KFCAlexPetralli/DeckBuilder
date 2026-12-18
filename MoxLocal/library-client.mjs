@@ -45,39 +45,50 @@ function same(a, b) {
   return JSON.stringify(a, sorted) === JSON.stringify(b, sorted);
 }
 
-function recover(library, backup) {
+function sameContent(a, b) {
+  if (!a || !b) return a === b;
+  const { updatedAt: aTime, ...aContent } = a;
+  const { updatedAt: bTime, ...bContent } = b;
+  return same(aContent, bContent);
+}
+
+async function reconcile(library, backup, chooseVersion) {
   const decks = new Map(library.decks.map(deck => [deck.id, deck]));
-  const reset = library.database !== backup.database;
+  const local = new Map(backup.decks.map(deck => [deck.id, deck]));
   const pending = new Map(backup.pending.map(change => [change.id, change.before]));
-  for (const deck of backup.decks) {
-    const current = decks.get(deck.id);
-    if (reset && !current) decks.set(deck.id, deck);
-    else if (pending.has(deck.id) && !same(current, deck)) {
-      if (same(current ?? null, pending.get(deck.id))) decks.set(deck.id, deck);
-      else {
-        const id = crypto.randomUUID();
-        decks.set(id, { ...deck, id, name: deck.name + ' (recovered)' });
-      }
+  const reset = library.database !== backup.database;
+  if (reset) {
+    for (const id of local.keys()) {
+      if (!pending.has(id)) pending.set(id, null);
     }
   }
   for (const [id, before] of pending) {
-    if (!backup.decks.some(deck => deck.id === id) && same(decks.get(id), before)) decks.delete(id);
+    const browser = local.get(id) ?? null;
+    const online = decks.get(id) ?? null;
+    if (sameContent(browser, online)) continue;
+    if (!reset && sameContent(browser, before)) continue;
+    const canSync = sameContent(online, before) || (reset && !online);
+    if (canSync || await chooseVersion(browser, online) === 'browser') {
+      if (browser) decks.set(id, browser);
+      else decks.delete(id);
+    }
   }
   return [...decks.values()];
 }
 
 export class DeckLibraryClient {
-  constructor(profile, onStatus) {
+  constructor(profile, onStatus, chooseVersion, onReconciled) {
     this.profile = { id: profile.id, name: profile.name };
     this.restore = profile.restore;
     this.key = PREFIX + profile.id;
     this.onStatus = onStatus;
+    this.chooseVersion = chooseVersion;
+    this.onReconciled = onReconciled;
     this.saved = [];
     this.last = [];
     this.pending = null;
     this.queued = null;
     this.saving = false;
-    this.conflicted = false;
   }
 
   get hasUnsavedChanges() {
@@ -150,7 +161,7 @@ export class DeckLibraryClient {
     this.saved = structuredClone(library.decks);
     this.database = library.database;
     this.active = backup?.active ?? library.active;
-    const decks = backup ? recover(library, backup) : library.decks;
+    const decks = backup ? await reconcile(library, backup, this.chooseVersion) : library.decks;
     this.backup(decks, true);
     if (deckChanges(this.saved, decks).length) {
       this.queued = structuredClone(decks);
@@ -167,13 +178,19 @@ export class DeckLibraryClient {
 
   save(decks, active) {
     this.active = active;
+    const previous = new Map(this.last.map(deck => [deck.id, deck]));
+    for (const deck of decks) {
+      if (!sameContent(deck, previous.get(deck.id) ?? null)) {
+        deck.updatedAt = new Date().toISOString();
+      }
+    }
     this.backup(decks);
     this.queued = structuredClone(decks);
     this.flush();
   }
 
   async flush() {
-    if (this.saving || this.conflicted || !this.hasUnsavedChanges) return;
+    if (this.saving || !this.hasUnsavedChanges) return;
     this.saving = true;
     this.onStatus(this.local ? 'Saved in browser · saving to SQLite…' : 'Browser storage unavailable · saving to SQLite…');
     try {
@@ -183,15 +200,40 @@ export class DeckLibraryClient {
           this.queued = null;
         }
         const changes = deckChanges(this.saved, this.pending);
-        if (changes.length) await requestLibrary(this.profilePath, 'PATCH', { changes, database: this.database });
+        if (changes.length) {
+          try {
+            await requestLibrary(this.profilePath, 'PATCH', { changes, database: this.database });
+          } catch (error) {
+            if (error.status !== 409) throw error;
+            const online = await requestLibrary(this.profilePath);
+            const decks = this.queued ?? this.pending;
+            const merged = await reconcile(online, {
+              database: this.database,
+              decks,
+              pending: deckChanges(this.saved, decks),
+            }, this.chooseVersion);
+            // Preserve edits that arrived while the comparison was open.
+            const later = new Map(merged.map(deck => [deck.id, deck]));
+            for (const { id, after } of deckChanges(decks, this.queued ?? decks)) {
+              if (after) later.set(id, after);
+              else later.delete(id);
+            }
+            this.saved = online.decks;
+            this.database = online.database;
+            this.pending = [...later.values()];
+            this.queued = null;
+            this.backup(this.pending);
+            this.onReconciled?.(structuredClone(this.pending));
+            continue;
+          }
+        }
         this.saved = this.pending;
         this.pending = null;
+        this.backup(this.queued ?? this.saved);
       }
-      this.backup(this.saved);
       this.onStatus(this.local ? 'Saved to SQLite and browser' : 'SQLite only · browser storage full or disabled');
     } catch (error) {
-      if (error.status === 409 || error.status === 404) {
-        this.conflicted = true;
+      if (error.status === 404) {
         this.onStatus(this.local ? 'Server changed. Browser copy saved. Reload to recover.' : 'Save conflict. Export before reloading.');
       } else {
         this.onStatus(this.local ? 'Saved in browser only. Retry SQLite save.' : 'Save failed. Export your decks.', true);
@@ -208,7 +250,7 @@ function deckChanges(previous, next) {
   const after = new Map(next.map(deck => [deck.id, deck]));
   const ids = new Set([...before.keys(), ...after.keys()]);
   return Array.from(ids, id => ({ id, before: before.get(id) ?? null, after: after.get(id) ?? null }))
-    .filter(change => JSON.stringify(change.before) !== JSON.stringify(change.after));
+    .filter(change => !same(change.before, change.after));
 }
 
 export async function requestLibrary(path, method = 'GET', payload) {
