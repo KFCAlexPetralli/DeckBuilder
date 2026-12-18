@@ -6,6 +6,8 @@ import { DeckLibraryClient, requestLibrary, includeBackups } from './library-cli
 
 const byId = id => document.getElementById(id);
 const dialog = byId('dialog');
+const serverThumbnails = byId('server-thumbnails');
+const thumbnailPreference = 'moxlocal.visual.server-thumbnails';
 let library;
 let retryLoad;
 let state;
@@ -16,6 +18,7 @@ let hand = null;
 let searchController;
 let searchParams;
 let warmedPreviews = '';
+let thumbnailLoads;
 
 function tabSetting(key, value) {
   try {
@@ -149,10 +152,10 @@ function safeUrl(value, domains) {
   return null;
 }
 
-function image(url, className, alt = '', { local = false, eager = false } = {}) {
-  const src = local ? url : safeUrl(url, ['scryfall.io', 'scryfall.com']);
+function image(url, className, alt = '') {
+  const src = safeUrl(url, ['scryfall.io', 'scryfall.com']);
   if (!src) return element('div', { class: 'image-placeholder' }, alt);
-  const picture = element('img', { src, class: className, alt, loading: eager ? 'eager' : 'lazy' });
+  const picture = element('img', { src, class: className, alt, loading: 'lazy' });
   picture.addEventListener('error', () => picture.replaceWith(element('div', { class: className + ' image-placeholder' }, alt)));
   return picture;
 }
@@ -193,6 +196,7 @@ function colors(symbols, total) {
 }
 
 function render() {
+  thumbnailLoads?.abort();
   const deck = currentDeck();
   const summary = summarize(deck);
   byId('library-count').textContent = String(state.decks.length);
@@ -225,6 +229,7 @@ function render() {
     control.setAttribute('aria-pressed', String(name === view));
     return control;
   }));
+  byId('thumbnail-setting').hidden = view !== 'Visual';
   byId('export').disabled = deck.entries.length === 0;
   if (view === 'Notes') {
     const notes = element('textarea', { class: 'notes-field', 'aria-label': 'Deck notes', placeholder: 'Game plan, card swaps, matchup notes…' });
@@ -251,6 +256,17 @@ function updateDeck(change) {
 }
 
 function renderBoard(deck, summary) {
+  thumbnailLoads?.abort();
+  thumbnailLoads = new AbortController();
+  const signal = thumbnailLoads.signal;
+  const observer = new IntersectionObserver(entries => {
+    for (const { target, isIntersecting } of entries) {
+      if (!isIntersecting) continue;
+      observer.unobserve(target);
+      loadThumbnail(target, signal);
+    }
+  }, { rootMargin: '250px' });
+  signal.addEventListener('abort', () => observer.disconnect(), { once: true });
   const zones = element('div', { class: 'zones', 'aria-label': 'Deck zone' }, Object.entries(BOARDS).map(([key, name]) => {
     const control = button([name, element('span', {}, String(summary.counts[key]))], () => {
       board = key;
@@ -294,7 +310,7 @@ function renderBoard(deck, summary) {
   const eager = new Set();
   if (view === 'Visual') {
     const visibleEntries = sortedGroups.flatMap(([, rows]) => rows);
-    preloadThumbnails(visibleEntries);
+    if (serverThumbnails.checked) preloadThumbnails(visibleEntries);
     for (const entry of visibleEntries.slice(0, 12)) eager.add(entry.id);
   }
   for (const [label, rows] of sortedGroups) {
@@ -304,11 +320,30 @@ function renderBoard(deck, summary) {
       pane.append(element('h3', { class: 'group-title' }, title + ' · ' + quantity));
     }
     pane.append(element('ul', { class: view === 'Visual' ? 'visual-grid board-list' : 'board-list' },
-      rows.map(entry => renderEntry(entry, eager.has(entry.id)))));
+      rows.map(entry => renderEntry(entry, eager.has(entry.id), observer, signal))));
   }
 }
 
-function renderEntry(entry, eager) {
+async function loadThumbnail(picture, signal) {
+  let objectUrl;
+  try {
+    const response = await fetch(picture.dataset.thumbnail, { signal });
+    if (!response.ok) throw new Error('Thumbnail unavailable');
+    const blob = await response.blob();
+    if (signal.aborted) return;
+    objectUrl = URL.createObjectURL(blob);
+    picture.src = objectUrl;
+    await picture.decode();
+  } catch {
+    if (!signal.aborted) {
+      picture.replaceWith(element('div', { class: 'card-image image-placeholder' }, picture.alt));
+    }
+  } finally {
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
+  }
+}
+
+function renderEntry(entry, eager, observer, signal) {
   const { card, id } = entry;
   const preview = () => showCard(card, entry);
   const editQuantity = (delta, control) => {
@@ -327,9 +362,20 @@ function renderEntry(entry, eager) {
     element('span', { class: 'quantity', 'aria-label': 'Quantity' }, String(entry.quantity)), more);
   const name = button(card.name, preview, 'card-name');
   if (view === 'Visual') {
-    const key = thumbnailKey(card);
-    const artwork = button(image(key && '/api/thumbnails/' + key, 'card-image', card.name, { local: true, eager }),
-      preview, 'card-name');
+    const throughServer = serverThumbnails.checked;
+    const key = throughServer ? thumbnailKey(card) : null;
+    const face = card.images[0];
+    const src = throughServer
+      ? key && '/api/thumbnails/' + key
+      : safeUrl(face?.small || face?.normal, ['scryfall.io', 'scryfall.com']);
+    const picture = src
+      ? element('img', { 'data-thumbnail': src, class: 'card-image', alt: card.name })
+      : element('div', { class: 'card-image image-placeholder' }, card.name);
+    if (src) {
+      if (eager) loadThumbnail(picture, signal);
+      else observer.observe(picture);
+    }
+    const artwork = button(picture, preview, 'card-name');
     return element('li', { class: 'visual-card', id: 'entry-' + id }, artwork, name, actions);
   }
   return element('li', { class: 'card-row', id: 'entry-' + id },
@@ -796,5 +842,19 @@ byId('deck-conflict').addEventListener('cancel', event => event.preventDefault()
 window.addEventListener('session-expired', () => {
   const prompt = byId('expired');
   if (!prompt.open) prompt.showModal();
+});
+try {
+  serverThumbnails.checked = localStorage.getItem(thumbnailPreference) === '1';
+} catch {
+  // Use direct loading when browser storage is unavailable.
+}
+serverThumbnails.addEventListener('change', () => {
+  try {
+    localStorage.setItem(thumbnailPreference, serverThumbnails.checked ? '1' : '0');
+  } catch {
+    // The new setting still applies to the current page.
+  }
+  warmedPreviews = '';
+  render();
 });
 openProfiles(true);
