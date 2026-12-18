@@ -8,7 +8,7 @@ from secrets import compare_digest
 from threading import Lock
 from time import monotonic, sleep
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from flask import Flask, jsonify, request, send_from_directory
@@ -109,10 +109,15 @@ def clean_identifier(identifier):
 def create_app(scryfall=None, database_path=None):
     app = Flask(__name__, static_folder=None)
     render_host = os.environ.get("RENDER_EXTERNAL_HOSTNAME", "").strip().lower()
+    render_url = os.environ.get("RENDER_EXTERNAL_URL", "").strip()
+    if not render_host and render_url:
+        render_host = urlsplit(render_url).hostname or ""
     access_key = os.environ.get("MOXLOCAL_ACCESS_KEY", "").strip().encode("utf-8")
-    if render_host or os.environ.get("RENDER") == "true":
-        if not render_host or not access_key:
-            raise RuntimeError("Render requires RENDER_EXTERNAL_HOSTNAME and MOXLOCAL_ACCESS_KEY.")
+    if render_host or render_url or os.environ.get("RENDER") == "true":
+        if not access_key:
+            raise RuntimeError("Set MOXLOCAL_ACCESS_KEY in this Render service's Environment tab, then deploy.")
+        if not render_host:
+            raise RuntimeError("Render did not supply RENDER_EXTERNAL_HOSTNAME or a usable RENDER_EXTERNAL_URL.")
 
     client = ScryfallClient() if scryfall is None else scryfall
     repository = DeckRepository(
