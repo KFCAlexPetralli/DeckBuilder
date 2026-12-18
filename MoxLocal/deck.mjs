@@ -31,13 +31,23 @@ export function normalizeCard(card) {
   };
 }
 
-export function addCard(deck, board, card, quantity = 1) {
+export function normalizeTags(tags) {
+  const unique = new Map();
+  for (const raw of tags) {
+    const tag = raw.trim().replace(/\s+/g, ' ');
+    if (tag && !unique.has(tag.toLowerCase())) unique.set(tag.toLowerCase(), tag);
+  }
+  return [...unique.values()];
+}
+
+export function addCard(deck, board, card, quantity = 1, tags = []) {
   const existing = deck.entries.find(entry => entry.card.id === card.id && entry.board === board);
   if (existing) {
     existing.quantity += quantity;
+    if (tags.length) existing.tags = normalizeTags([...(existing.tags ?? []), ...tags]);
     return;
   }
-  deck.entries.push({ id: crypto.randomUUID(), card, board, quantity });
+  deck.entries.push({ id: crypto.randomUUID(), card, board, quantity, ...(tags.length ? { tags } : {}) });
 }
 
 const headers = new Map([
@@ -79,12 +89,13 @@ export function identifierKey(identifier) {
     : 'print:' + identifier.set.toLowerCase() + ':' + identifier.collector_number.toLowerCase();
 }
 
-export function exportList(deck) {
+export function exportList(deck, onlyBoard) {
   return Object.entries(BOARDS).flatMap(([board, name]) => {
+    if (onlyBoard && board !== onlyBoard) return [];
     const rows = deck.entries.filter(entry => entry.board === board)
       .sort((a, b) => a.card.name.localeCompare(b.card.name));
     if (!rows.length) return [];
-    return [board === 'main' ? 'Deck' : name, ...rows.map(({ card, quantity }) => {
+    return [...(onlyBoard ? [] : [board === 'main' ? 'Deck' : name]), ...rows.map(({ card, quantity }) => {
       const set = card.set && card.number ? ' (' + card.set.toUpperCase() + ') ' + card.number : '';
       return quantity + ' ' + card.name + set;
     }), ''];

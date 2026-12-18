@@ -1,6 +1,6 @@
 import {
   BOARDS, FORMATS, COLOR_NAMES, newDeck, normalizeCard, addCard, parseList, identifierKey,
-  exportList, typeGroup, summarize, sampleHand,
+  exportList, typeGroup, summarize, sampleHand, normalizeTags,
 } from './deck.mjs';
 import { DeckLibraryClient, requestLibrary, includeBackups } from './library-client.mjs';
 
@@ -14,6 +14,7 @@ let state;
 let view = 'List';
 let board = 'main';
 let grouping = 'Type';
+let tagFilter = '';
 let hand = null;
 let searchController;
 let searchParams;
@@ -84,6 +85,7 @@ async function openLibrary(profile) {
     tabSetting('moxlocal.profile', profile.id);
     view = 'List';
     board = 'main';
+    tagFilter = '';
     hand = null;
     searchController?.abort();
     searchParams = null;
@@ -143,6 +145,8 @@ function selectDeck(id) {
   library.select(id);
   tabSetting('moxlocal.deck.' + library.profile.id, id);
   board = 'main';
+  tagFilter = '';
+  byId('copy-status').textContent = '';
   hand = null;
   render();
 }
@@ -245,6 +249,7 @@ function render() {
   }));
   refreshSearchFilters();
   byId('export').disabled = deck.entries.length === 0;
+  byId('copy-main').disabled = !summary.counts.main;
   if (view === 'Notes') {
     const notes = element('textarea', { class: 'notes-field', 'aria-label': 'Deck notes', placeholder: 'Game plan, card swaps, matchup notes…' });
     notes.value = deck.notes;
@@ -276,6 +281,7 @@ function renderBoard(deck, summary) {
   const zones = element('div', { class: 'zones', 'aria-label': 'Deck zone' }, Object.entries(BOARDS).map(([key, name]) => {
     const control = button([name, element('span', {}, String(summary.counts[key]))], () => {
       board = key;
+      tagFilter = '';
       renderBoard(deck, summary);
       byId('deck-pane').querySelector('[aria-pressed="true"]').focus();
     }, 'zone-tab');
@@ -289,10 +295,23 @@ function renderBoard(deck, summary) {
     renderBoard(deck, summary);
     byId('deck-pane').querySelector('select').focus();
   });
-  const entries = deck.entries.filter(entry => entry.board === board)
+  const zoneEntries = deck.entries.filter(entry => entry.board === board)
     .sort((a, b) => a.card.name.localeCompare(b.card.name));
+  const tags = normalizeTags(zoneEntries.flatMap(entry => entry.tags ?? [])).sort((a, b) => a.localeCompare(b));
+  if (!tags.some(tag => tag.toLowerCase() === tagFilter)) tagFilter = '';
+  const entries = tagFilter
+    ? zoneEntries.filter(entry => entry.tags?.some(tag => tag.toLowerCase() === tagFilter))
+    : zoneEntries;
+  const tagSelect = element('select', { 'aria-label': 'Filter cards by tag' }, selectOptions(
+    [['', 'All tags'], ...tags.map(tag => [tag.toLowerCase(), tag])], tagFilter));
+  tagSelect.addEventListener('change', () => {
+    tagFilter = tagSelect.value;
+    renderBoard(deck, summary);
+    byId('deck-pane').querySelector('[aria-label="Filter cards by tag"]').focus();
+  });
   const pane = byId('deck-pane');
-  pane.replaceChildren(element('div', { class: 'pane-tools' }, zones, ...(entries.length ? [groupsSelect] : [])));
+  pane.replaceChildren(element('div', { class: 'pane-tools' }, zones,
+    entries.length ? groupsSelect : null, tags.length ? tagSelect : null));
   if (!entries.length) {
     const addLabel = 'Find cards for ' + BOARDS[board].toLowerCase();
     pane.append(element('div', { class: 'empty-state' },
@@ -382,12 +401,14 @@ function renderEntry(entry, eager, thumbnails) {
   const actions = element('div', { class: 'row-actions' }, less,
     element('span', { class: 'quantity', 'aria-label': 'Quantity' }, String(entry.quantity)), more);
   const name = button(card.name, preview, 'card-name');
+  const tags = entry.tags?.length ? element('div', { class: 'card-tags' },
+    entry.tags.map(tag => element('span', { class: 'card-tag' }, tag))) : null;
   if (view === 'Visual') {
     const artwork = button(thumbnails(card, 'card-image', eager), preview, 'card-name');
-    return element('li', { class: 'visual-card', id: 'entry-' + id }, artwork, name, actions);
+    return element('li', { class: 'visual-card', id: 'entry-' + id }, artwork, name, tags, actions);
   }
   return element('li', { class: 'card-row', id: 'entry-' + id },
-    element('div', { class: 'row-text' }, name, element('small', {}, card.type)),
+    element('div', { class: 'row-text' }, name, element('small', {}, card.type), tags),
     manaSymbols(card.mana), actions);
 }
 
@@ -664,11 +685,13 @@ function compareDecks(browser, online) {
   }
   const cardCounts = deck => {
     const cards = new Map();
-    for (const { card, board, quantity } of deck?.entries ?? []) {
+    for (const { card, board, quantity, tags } of deck?.entries ?? []) {
       const key = JSON.stringify([card.id, board]);
       const printing = [card.set?.toUpperCase(), card.number].filter(Boolean).join(' ');
       const label = [card.name, printing, BOARDS[board]].filter(Boolean).join(' · ');
-      cards.set(key, { label, quantity: (cards.get(key)?.quantity ?? 0) + quantity });
+      const previous = cards.get(key);
+      cards.set(key, { label, quantity: (previous?.quantity ?? 0) + quantity,
+        tags: normalizeTags([...(previous?.tags ?? []), ...(tags ?? [])]).sort() });
     }
     return cards;
   };
@@ -679,6 +702,11 @@ function compareDecks(browser, online) {
     const server = serverCards.get(key);
     if (local?.quantity !== server?.quantity) {
       rows.push([local?.label ?? server.label, String(local?.quantity ?? 0), String(server?.quantity ?? 0)]);
+    }
+    const localTags = local?.tags.join(', ') ?? '';
+    const serverTags = server?.tags.join(', ') ?? '';
+    if (localTags !== serverTags) {
+      rows.push([(local?.label ?? server.label) + ' tags', localTags || '—', serverTags || '—']);
     }
   }
   return rows;
@@ -757,7 +785,7 @@ function showCard(card, entry) {
       if (destination.value === entry.board) return;
       updateDeck(deck => {
         deck.entries = deck.entries.filter(row => row.id !== entry.id);
-        addCard(deck, destination.value, card, entry.quantity);
+        addCard(deck, destination.value, card, entry.quantity, entry.tags);
       });
       dialog.close();
     });
@@ -766,6 +794,7 @@ function showCard(card, entry) {
         updateDeck(deck => { deck.entries = deck.entries.filter(row => row.id !== entry.id); });
         dialog.close();
       }, 'button danger')));
+    details.append(editCardTags(entry));
     if (card.printsQuery) {
       const choices = element('div', { class: 'print-options' });
       details.append(button('Change printing', function () {
@@ -782,6 +811,33 @@ function showCard(card, entry) {
   openDialog(card.name, element('div', { class: 'preview' }, artColumn, details));
 }
 
+function editCardTags(entry) {
+  const input = element('input', { type: 'text', placeholder: 'Ramp, removal' });
+  input.value = (entry.tags ?? []).join(', ');
+  const status = element('p', { class: 'muted', role: 'status' });
+  const form = element('form', { class: 'dialog-form card-tag-editor' },
+    element('label', {}, 'Card tags (comma-separated)', input),
+    element('div', { class: 'dialog-actions' },
+      element('button', { type: 'submit', class: 'button' }, 'Save tags')), status);
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    const tags = normalizeTags(input.value.split(','));
+    if (tags.some(tag => [...tag].length > 40)) {
+      status.textContent = 'Each tag can be up to 40 characters.';
+      return;
+    }
+    if (JSON.stringify(tags) !== JSON.stringify(entry.tags ?? [])) {
+      updateDeck(() => {
+        if (tags.length) entry.tags = tags;
+        else delete entry.tags;
+      });
+    }
+    input.value = tags.join(', ');
+    status.textContent = 'Tags updated.';
+  });
+  return form;
+}
+
 async function showPrintings(entry, choices, page) {
   choices.textContent = 'Loading printings…';
   try {
@@ -794,7 +850,7 @@ async function showPrintings(entry, choices, page) {
       if (!printing || printing.id === entry.card.id) return;
       updateDeck(deck => {
         deck.entries = deck.entries.filter(row => row.id !== entry.id);
-        addCard(deck, entry.board, printing, entry.quantity);
+        addCard(deck, entry.board, printing, entry.quantity, entry.tags);
       });
       dialog.close();
     }, 'button primary');
@@ -938,13 +994,26 @@ function showImport() {
   openDialog('Import decklist', form);
 }
 
-function showExport() {
+async function copyMainDeck() {
+  try {
+    await navigator.clipboard.writeText(exportList(currentDeck(), 'main'));
+    byId('copy-status').textContent = 'Main deck copied.';
+  } catch {
+    showExport('main');
+    const output = byId('dialog').querySelector('textarea');
+    output.focus();
+    output.select();
+    byId('export-status').textContent = 'Use Ctrl+C or Command+C to copy the selected list.';
+  }
+}
+
+function showExport(onlyBoard) {
   const deck = currentDeck();
-  const text = exportList(deck);
+  const text = exportList(deck, onlyBoard);
   const output = element('textarea', { readonly: '', 'aria-label': 'Exported decklist' });
   output.value = text;
-  const status = element('p', { class: 'muted', role: 'status' });
-  openDialog('Export decklist', element('div', { class: 'dialog-form' }, output,
+  const status = element('p', { id: 'export-status', class: 'muted', role: 'status' });
+  openDialog(onlyBoard ? 'Copy main deck' : 'Export decklist', element('div', { class: 'dialog-form' }, output,
     element('div', { class: 'dialog-actions' }, button('Copy', async () => {
       try {
         await navigator.clipboard.writeText(text);
@@ -972,7 +1041,8 @@ byId('advanced-search').addEventListener('click', openAdvancedSearch);
 byId('new-deck').addEventListener('click', () => deckSettings());
 byId('settings').addEventListener('click', () => deckSettings(currentDeck()));
 byId('import').addEventListener('click', showImport);
-byId('export').addEventListener('click', showExport);
+byId('export').addEventListener('click', () => showExport());
+byId('copy-main').addEventListener('click', copyMainDeck);
 byId('profile-form').addEventListener('submit', async event => {
   event.preventDefault();
   const input = byId('profile-name');

@@ -185,3 +185,7 @@ dialog::backdrop { background: #122019a6; }
 
 .advanced-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(155px, 1fr)); gap: 10px; }
 .advanced-fields input, .advanced-fields select { min-width: 0; }
+
+.card-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-block: 4px; }
+.card-tag { background: #e8ecdd; border-radius: 4px; padding: 2px 5px; font-size: 12px; overflow-wrap: anywhere; }
+.card-tag-editor { margin-top: 12px; }

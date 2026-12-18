@@ -52,6 +52,11 @@ def _validate_decks(decks):
                 or not _valid_card(entry.get("card"))
             ):
                 raise ValueError("Invalid card entry in library.")
+            tags = entry.get("tags", [])
+            if not isinstance(tags, list) or any(
+                not isinstance(tag, str) or not tag.strip() or len(tag) > 40 or "," in tag for tag in tags
+            ):
+                raise ValueError("Card tags must be nonempty names of up to 40 characters, without commas.")
             entry_ids.add(entry["id"])
     json.dumps(decks, allow_nan=False)
     return ids
