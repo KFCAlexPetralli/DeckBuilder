@@ -1,0 +1,215 @@
+import json
+import os
+import re
+from collections import OrderedDict
+from http.client import HTTPException as HTTPClientError
+from pathlib import Path
+from secrets import compare_digest
+from threading import Lock
+from time import monotonic, sleep
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+from flask import Flask, jsonify, request, send_from_directory
+from werkzeug.exceptions import HTTPException
+
+from deck_repository import DeckRepository
+from library_api import create_library_blueprint
+
+
+APP_DIR = Path(__file__).resolve().parent
+DEFAULT_PORT = 4173
+STATIC_FILES = {
+    "index.html": "text/html",
+    "app.mjs": "text/javascript",
+    "deck.mjs": "text/javascript",
+    "library-client.mjs": "text/javascript",
+    "style.css": "text/css",
+    "mark.svg": "image/svg+xml",
+}
+RATE_LIMIT_MESSAGE = "Scryfall is rate limiting requests. Try again in a minute."
+
+
+class NoRedirects(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+class ScryfallClient:
+    def __init__(self):
+        self.opener = build_opener(NoRedirects())
+        self.lock = Lock()
+        self.cache = OrderedDict()
+        self.last_request = float("-inf")
+        self.cooldown_until = 0
+
+    def fetch(self, path, body=None):
+        url = "https://api.scryfall.com" + path
+        key = (url, body)
+        headers = {
+            "User-Agent": "MoxLocal/1.0 (local Magic deck manager)",
+            "Accept": "application/json;q=0.9,*/*;q=0.8",
+        }
+        if body is not None:
+            headers["Content-Type"] = "application/json"
+        upstream_request = Request(url, data=body, headers=headers)
+
+        with self.lock:
+            now = monotonic()
+            cached = self.cache.get(key)
+            if cached and cached[0] > now:
+                self.cache.move_to_end(key)
+                return cached[1]
+            if now < self.cooldown_until:
+                return 429, {"details": RATE_LIMIT_MESSAGE}
+            remaining = self.last_request + 0.12 - now
+            if remaining > 0:
+                sleep(remaining)
+            self.last_request = monotonic()
+            try:
+                response = self.opener.open(upstream_request, timeout=12)
+            except HTTPError as error:
+                response = error
+            with response:
+                status = response.code
+                if status == 429:
+                    self.cooldown_until = monotonic() + 60
+                    return 429, {"details": RATE_LIMIT_MESSAGE}
+                if 300 <= status < 400:
+                    raise URLError("Unexpected Scryfall redirect")
+                result = status, json.load(response)
+            if 200 <= status < 300 or status == 404:
+                self.cache[key] = (monotonic() + 300, result)
+                self.cache.move_to_end(key)
+                if len(self.cache) > 80:
+                    self.cache.popitem(last=False)
+            return result
+
+
+def clean_identifier(identifier):
+    if not isinstance(identifier, dict):
+        raise ValueError("Invalid card identifier")
+    name = identifier.get("name")
+    if isinstance(name, str) and 0 < len(name) <= 250 and name.strip():
+        return {"name": name.strip()}
+    set_code = identifier.get("set")
+    collector_number = identifier.get("collector_number")
+    if (
+        isinstance(set_code, str)
+        and re.fullmatch(r"[a-zA-Z0-9]{2,8}", set_code)
+        and isinstance(collector_number, str)
+        and 0 < len(collector_number) <= 32
+        and collector_number.strip()
+    ):
+        return {"set": set_code.lower(), "collector_number": collector_number.strip()}
+    raise ValueError("Invalid card identifier")
+
+
+def create_app(scryfall=None, database_path=None):
+    app = Flask(__name__, static_folder=None)
+    render_host = os.environ.get("RENDER_EXTERNAL_HOSTNAME", "").strip().lower()
+    access_key = os.environ.get("MOXLOCAL_ACCESS_KEY", "").strip().encode("utf-8")
+    if render_host or os.environ.get("RENDER") == "true":
+        if not render_host or not access_key:
+            raise RuntimeError("Render requires RENDER_EXTERNAL_HOSTNAME and MOXLOCAL_ACCESS_KEY.")
+
+    client = ScryfallClient() if scryfall is None else scryfall
+    repository = DeckRepository(
+        database_path or os.environ.get("MOXLOCAL_DB_PATH") or APP_DIR / "instance" / "moxlocal.sqlite3"
+    )
+    app.register_blueprint(create_library_blueprint(repository))
+
+    def json_response(body, status=200):
+        response = jsonify(body)
+        response.status_code = status
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    def relay(path, body=None):
+        try:
+            status, payload = client.fetch(path, body)
+        except (OSError, ValueError, HTTPClientError):
+            return json_response(
+                {"details": "Could not reach Scryfall. Check your connection and try again."}, 502
+            )
+        return json_response(payload, status)
+
+    @app.before_request
+    def check_access():
+        host = request.headers.get("Host", "").lower()
+        origin = request.headers.get("Origin")
+        if render_host:
+            allowed = host == render_host and (not origin or origin == f"https://{render_host}")
+        else:
+            local_host = re.fullmatch(r"(127\.0\.0\.1|localhost)(:[0-9]+)?", host)
+            allowed = local_host and (not origin or origin == f"http://{host}")
+        if not allowed:
+            return json_response({"details": "Open MoxLocal from its configured address."}, 403)
+        if access_key:
+            auth = request.authorization
+            if not (
+                auth and auth.type == "basic" and auth.username == "moxlocal"
+                and compare_digest((auth.password or "").encode("utf-8"), access_key)
+            ):
+                response = json_response({"details": "Enter the MoxLocal access key."}, 401)
+                response.headers["WWW-Authenticate"] = 'Basic realm="MoxLocal", charset="UTF-8"'
+                return response
+
+    @app.after_request
+    def prevent_caching_protected_pages(response):
+        if access_key:
+            response.headers["Cache-Control"] = "private, no-store"
+        return response
+
+    @app.errorhandler(HTTPException)
+    def handle_http_error(error):
+        details = "Page not found." if error.code == 404 else error.description
+        response = json_response({"details": details}, error.code)
+        if error.code == 405:
+            response.headers["Allow"] = error.get_response().headers["Allow"]
+        return response
+
+    @app.get("/api/search")
+    def search():
+        query = request.args.get("q", "").strip()
+        page = request.args.get("page") or "1"
+        page_number = int(page) if re.fullmatch(r"[0-9]{1,3}", page) else 0
+        if not query or len(query) > 600 or not 1 <= page_number <= 500:
+            return json_response({"details": "Enter a card query of up to 600 characters and a valid page."}, 400)
+        params = {
+            "q": query,
+            "page": str(page_number),
+            "unique": "prints" if request.args.get("prints") == "1" else "cards",
+        }
+        return relay("/cards/search?" + urlencode(params))
+
+    @app.post("/api/collection")
+    def collection():
+        request.max_content_length = 32_768
+        payload = request.get_json(silent=True)
+        identifiers = payload.get("identifiers") if isinstance(payload, dict) else None
+        if not isinstance(identifiers, list) or not 1 <= len(identifiers) <= 75:
+            return json_response({"details": "Provide between 1 and 75 card identifiers."}, 400)
+        try:
+            cleaned = [clean_identifier(identifier) for identifier in identifiers]
+        except ValueError:
+            return json_response({"details": "Invalid card identifiers."}, 400)
+        return relay("/cards/collection", json.dumps({"identifiers": cleaned}).encode("utf-8"))
+
+    @app.get("/")
+    @app.get("/<name>")
+    def frontend(name="index.html"):
+        mime_type = STATIC_FILES.get(name)
+        if mime_type is None:
+            return json_response({"details": "Page not found."}, 404)
+        response = send_from_directory(APP_DIR, name, mimetype=mime_type)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        return response
+
+    return app
+
+
+if __name__ == "__main__":
+    port = int(os.environ.get("PORT", str(DEFAULT_PORT)))
+    create_app().run(host="127.0.0.1", port=port, debug=False)
