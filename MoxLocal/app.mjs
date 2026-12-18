@@ -1,0 +1,619 @@
+import {
+  BOARDS, FORMATS, COLOR_NAMES, newDeck, normalizeCard, addCard, parseList, identifierKey,
+  exportList, typeGroup, summarize, sampleHand,
+} from './deck.mjs';
+import { DeckLibraryClient } from './library-client.mjs';
+
+const byId = id => document.getElementById(id);
+const dialog = byId('dialog');
+const library = new DeckLibraryClient((message, canRetry = false) => {
+  byId('save-status').textContent = message;
+  byId('retry-save').hidden = !canRetry;
+});
+let state;
+let view = 'List';
+let board = 'main';
+let grouping = 'Type';
+let hand = null;
+let searchController;
+let searchParams;
+
+async function openLibrary() {
+  byId('retry-load').hidden = true;
+  byId('startup-status').textContent = 'Opening your deck library…';
+  try {
+    state = await library.load();
+    if (!state.decks.length) {
+      const deck = newDeck();
+      state = { active: deck.id, decks: [deck] };
+    }
+    render();
+    byId('startup').hidden = true;
+    byId('shell').hidden = false;
+  } catch (error) {
+    byId('startup-status').textContent = 'Could not open the deck library. ' + error.message;
+    byId('retry-load').hidden = false;
+  }
+}
+
+function currentDeck() {
+  return state.decks.find(deck => deck.id === state.active);
+}
+
+function save() {
+  library.save(state);
+}
+
+function element(tag, attributes = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, value);
+  for (const child of children.flat(Infinity)) {
+    if (child != null) node.append(child);
+  }
+  return node;
+}
+
+function button(label, handler, className = 'button', description = '') {
+  const node = element('button', { type: 'button', class: className }, label);
+  if (description) {
+    node.title = description;
+    node.setAttribute('aria-label', description);
+  }
+  node.addEventListener('click', handler);
+  return node;
+}
+
+function selectOptions(options, value) {
+  return options.map(([key, label]) => {
+    const option = element('option', { value: key }, label);
+    option.selected = key === value;
+    return option;
+  });
+}
+
+function selectDeck(id) {
+  const oldFormat = currentDeck().format;
+  state.active = id;
+  board = 'main';
+  hand = null;
+  save();
+  render();
+  if (oldFormat !== currentDeck().format && byId('format-filter').checked && searchParams) startSearch();
+}
+
+function safeUrl(value, domains) {
+  try {
+    const url = new URL(value);
+    if (url.protocol === 'https:' && domains.some(domain => url.hostname === domain || url.hostname.endsWith('.' + domain))) {
+      return url.href;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function image(url, className, alt = '') {
+  const src = safeUrl(url, ['scryfall.io', 'scryfall.com']);
+  if (!src) return element('div', { class: 'image-placeholder' }, alt);
+  const picture = element('img', { src, class: className, alt, loading: 'lazy' });
+  picture.addEventListener('error', () => picture.replaceWith(element('div', { class: className + ' image-placeholder' }, alt)));
+  return picture;
+}
+
+function manaSymbols(cost) {
+  const symbols = Array.from(cost.matchAll(/\{([^}]+)\}/g), match => match[1]);
+  if (!symbols.length) return null;
+  return element('span', { class: 'mana', 'aria-label': 'Mana cost ' + symbols.join(', ') },
+    symbols.map(symbol => element('span', { class: 'pip pip-' + (symbol.length === 1 ? symbol : ''), 'aria-hidden': 'true' }, symbol)));
+}
+
+function colors(symbols, total) {
+  if (!total) return [];
+  return (symbols.length ? symbols : ['C']).map(symbol =>
+    element('span', { class: 'pip pip-' + symbol, title: COLOR_NAMES[symbol], 'aria-label': COLOR_NAMES[symbol] }, symbol));
+}
+
+function render() {
+  const deck = currentDeck();
+  const summary = summarize(deck);
+  byId('library-count').textContent = String(state.decks.length);
+  byId('library').replaceChildren(...state.decks.map(item => {
+    const control = button([
+      element('span', { 'aria-hidden': 'true' }, '◇'),
+      element('span', {}, element('strong', {}, item.name), element('small', {}, FORMATS[item.format][0])),
+    ], () => selectDeck(item.id), 'deck-link');
+    if (item.id === deck.id) control.setAttribute('aria-current', 'true');
+    return control;
+  }));
+  byId('deck-name').textContent = deck.name;
+  byId('deck-format').textContent = FORMATS[deck.format][0];
+  byId('deck-count').textContent = summary.total + (summary.target ? ' / ' + summary.target : '') + ' cards';
+  byId('deck-colors').replaceChildren(...colors(summary.colors, summary.total));
+  const coverEntry = deck.entries.find(entry => entry.board === 'commander' && entry.card.images[0]?.art)
+    ?? deck.entries.find(entry => entry.board === 'main' && entry.card.images[0]?.art);
+  const coverArt = safeUrl(coverEntry?.card.images[0]?.art, ['scryfall.io', 'scryfall.com']);
+  const cover = byId('cover-art');
+  if (cover.dataset.art !== (coverArt ?? '')) {
+    cover.dataset.art = coverArt ?? '';
+    cover.replaceChildren(...(coverArt ? [image(coverArt, 'cover-picture')] : []));
+  }
+  byId('views').replaceChildren(...['List', 'Visual', 'Stats', 'Sample hand', 'Notes'].map(name => {
+    const control = button(name, () => {
+      view = name;
+      render();
+      byId('views').querySelector('[aria-pressed="true"]').focus();
+    }, 'view-tab');
+    control.setAttribute('aria-pressed', String(name === view));
+    return control;
+  }));
+  byId('export').disabled = deck.entries.length === 0;
+  if (view === 'Notes') {
+    const notes = element('textarea', { class: 'notes-field', 'aria-label': 'Deck notes', placeholder: 'Game plan, card swaps, matchup notes…' });
+    notes.value = deck.notes;
+    notes.addEventListener('input', () => {
+      deck.notes = notes.value;
+      save();
+    });
+    byId('deck-pane').replaceChildren(element('h2', { class: 'view-heading' }, 'Deck notes'), notes);
+  } else if (view === 'Stats') {
+    renderStats(summary);
+  } else if (view === 'Sample hand') {
+    renderHand(deck);
+  } else {
+    renderBoard(deck, summary);
+  }
+}
+
+function updateDeck(change) {
+  change(currentDeck());
+  hand = null;
+  save();
+  render();
+}
+
+function renderBoard(deck, summary) {
+  const zones = element('div', { class: 'zones', 'aria-label': 'Deck zone' }, Object.entries(BOARDS).map(([key, name]) => {
+    const control = button([name, element('span', {}, String(summary.counts[key]))], () => {
+      board = key;
+      renderBoard(deck, summary);
+      byId('deck-pane').querySelector('[aria-pressed="true"]').focus();
+    }, 'zone-tab');
+    control.setAttribute('aria-pressed', String(board === key));
+    return control;
+  }));
+  const groupsSelect = element('select', { 'aria-label': 'Group cards by' },
+    selectOptions([['Type', 'Group by type'], ['Mana value', 'Group by mana'], ['None', 'Sort by name']], grouping));
+  groupsSelect.addEventListener('change', () => {
+    grouping = groupsSelect.value;
+    renderBoard(deck, summary);
+    byId('deck-pane').querySelector('select').focus();
+  });
+  const entries = deck.entries.filter(entry => entry.board === board)
+    .sort((a, b) => a.card.name.localeCompare(b.card.name));
+  const pane = byId('deck-pane');
+  pane.replaceChildren(element('div', { class: 'pane-tools' }, zones, ...(entries.length ? [groupsSelect] : [])));
+  if (!entries.length) {
+    const addLabel = 'Find cards for ' + BOARDS[board].toLowerCase();
+    pane.append(element('div', { class: 'empty-state' },
+      element('div', { class: 'empty-mark', 'aria-hidden': 'true' }, '◇'),
+      element('h2', {}, board === 'main' ? 'Build your main deck' : BOARDS[board] + ' is empty'),
+      element('p', {}, 'Search Scryfall for cards or import a decklist.'),
+      button(addLabel, () => {
+        byId('target').value = board;
+        byId('query').focus();
+      })));
+    return;
+  }
+  const groups = new Map();
+  for (const entry of entries) {
+    const label = grouping === 'Type' ? typeGroup(entry.card) : grouping === 'Mana value' ? String(entry.card.value) : 'All cards';
+    if (!groups.has(label)) groups.set(label, []);
+    groups.get(label).push(entry);
+  }
+  const sortedGroups = [...groups].sort(([a], [b]) =>
+    grouping === 'Mana value' ? Number(a) - Number(b) : a.localeCompare(b));
+  for (const [label, rows] of sortedGroups) {
+    if (grouping !== 'None') {
+      const quantity = rows.reduce((sum, row) => sum + row.quantity, 0);
+      const title = grouping === 'Mana value' ? 'Mana value ' + label : label;
+      pane.append(element('h3', { class: 'group-title' }, title + ' · ' + quantity));
+    }
+    pane.append(element('ul', { class: view === 'Visual' ? 'visual-grid board-list' : 'board-list' }, rows.map(renderEntry)));
+  }
+}
+
+function renderEntry(entry) {
+  const { card, id } = entry;
+  const preview = () => showCard(card, entry);
+  const editQuantity = (delta, control) => {
+    updateDeck(deck => {
+      entry.quantity += delta;
+      if (entry.quantity === 0) deck.entries = deck.entries.filter(row => row.id !== id);
+    });
+    const row = document.getElementById('entry-' + id);
+    (row?.querySelector('[data-quantity="' + control + '"]') ?? byId('deck-pane').querySelector('button')).focus();
+  };
+  const less = button('−', () => editQuantity(-1, 'less'), 'button square', 'Remove one ' + card.name);
+  less.dataset.quantity = 'less';
+  const more = button('+', () => editQuantity(1, 'more'), 'button square', 'Add one ' + card.name);
+  more.dataset.quantity = 'more';
+  const actions = element('div', { class: 'row-actions' }, less,
+    element('span', { class: 'quantity', 'aria-label': 'Quantity' }, String(entry.quantity)), more);
+  const name = button(card.name, preview, 'card-name');
+  if (view === 'Visual') {
+    const artwork = button(image(card.images[0]?.normal, 'card-image', card.name), preview, 'card-name');
+    return element('li', { class: 'visual-card', id: 'entry-' + id }, artwork, name, actions);
+  }
+  return element('li', { class: 'card-row', id: 'entry-' + id },
+    element('div', { class: 'row-text' }, name, element('small', {}, card.type)),
+    manaSymbols(card.mana), actions);
+}
+
+function stat(label, value) {
+  return element('div', { class: 'stat' }, element('strong', {}, value), element('span', {}, label));
+}
+
+function renderStats(summary) {
+  const max = Math.max(1, ...summary.curve);
+  const price = new Intl.NumberFormat(undefined, { style: 'currency', currency: 'EUR' }).format(summary.cost);
+  byId('deck-pane').replaceChildren(
+    element('h2', { class: 'view-heading' }, 'Deck statistics'),
+    element('div', { class: 'stats' },
+      stat('Deck + commanders', String(summary.total)), stat('Lands', String(summary.lands)),
+      stat('Average mana value', summary.average.toFixed(2)),
+      stat('EUR estimate', summary.priced ? price : '—')),
+    element('p', { class: 'muted' }, summary.priced + ' of ' + summary.total + ' cards priced.'),
+    element('h3', { class: 'curve-heading' }, 'Mana curve'),
+    element('p', { class: 'muted' }, 'Excludes lands.'),
+    element('div', { class: 'curve', 'aria-label': 'Mana curve' }, summary.curve.map((quantity, index) =>
+      element('div', { class: 'curve-column', 'aria-label': 'Mana value ' + index + (index === 7 ? ' and up' : '') + ': ' + quantity },
+        String(quantity), element('div', { class: 'curve-bar', style: 'height:' + Math.round(quantity / max * 95) + 'px' }),
+        String(index) + (index === 7 ? '+' : '')))),
+    element('h3', {}, 'Format checks'),
+    summary.warnings.length ? element('ul', { class: 'warnings' }, summary.warnings.map(warning => element('li', {}, warning)))
+      : element('p', { class: 'muted' }, 'No issues flagged by the basic format checks.'));
+}
+
+function renderHand(deck) {
+  const pane = byId('deck-pane');
+  hand ??= sampleHand(deck);
+  pane.replaceChildren(element('div', { class: 'pane-tools' },
+    element('h2', { class: 'view-heading' }, 'Sample hand'),
+    ...(hand.length ? [button('Draw again', () => {
+      hand = sampleHand(deck);
+      renderHand(deck);
+      pane.querySelector('button').focus();
+    })] : [])));
+  if (!hand.length) {
+    pane.append(element('p', { class: 'empty-state muted' }, 'Add cards to the main deck to draw an opening hand.'));
+    return;
+  }
+  pane.append(element('div', { class: 'sample-grid' }, hand.map(card =>
+    button([image(card.images[0]?.normal, 'card-image'), element('span', {}, card.name)], () => showCard(card), 'card-name'))));
+}
+
+async function api(path, options) {
+  const response = await fetch(path, options);
+  const data = await response.json();
+  if (!response.ok) throw Object.assign(new Error(data.details || 'Scryfall request failed.'), { status: response.status });
+  return data;
+}
+
+function renderSuggestions() {
+  byId('search-status').textContent = 'Try a card name or a Scryfall query.';
+  byId('search-results').replaceChildren(element('div', { class: 'suggestions' },
+    ['Sol Ring', 't:land c:g', 't:creature mv<=2'].map(query => button(query, () => {
+      byId('query').value = query;
+      startSearch();
+    }))));
+}
+
+function startSearch() {
+  const query = byId('query').value.trim();
+  if (!query) {
+    searchController?.abort();
+    searchParams = null;
+    byId('search-pagination').hidden = true;
+    renderSuggestions();
+    return;
+  }
+  const filter = byId('format-filter').checked && currentDeck().format !== 'casual';
+  searchParams = { q: filter ? '(' + query + ') legal:' + currentDeck().format : query };
+  search(1);
+}
+
+async function search(page) {
+  searchController?.abort();
+  const controller = new AbortController();
+  searchController = controller;
+  const status = byId('search-status');
+  const results = byId('search-results');
+  const pagination = byId('search-pagination');
+  status.textContent = 'Searching Scryfall…';
+  results.replaceChildren();
+  pagination.hidden = true;
+  try {
+    const data = await api('/api/search?' + new URLSearchParams({ ...searchParams, page }), { signal: controller.signal });
+    if (controller.signal.aborted) return;
+    status.textContent = new Intl.NumberFormat().format(data.total_cards ?? data.data.length) + ' matches';
+    results.append(element('ul', { class: 'search-list' }, data.data.map(raw => {
+      const card = normalizeCard(raw);
+      const add = button('+', () => {
+        const target = byId('target').value;
+        updateDeck(deck => addCard(deck, target, card));
+        status.textContent = 'Added ' + card.name + ' to ' + BOARDS[target].toLowerCase() + '.';
+      }, 'button square', 'Add ' + card.name);
+      return element('li', { class: 'search-row' },
+        image(card.images[0]?.art, 'search-thumb'),
+        element('div', { class: 'row-text' }, button(card.name, () => showCard(card), 'card-name'),
+          element('small', {}, card.type)), add);
+    })));
+    results.scrollTop = 0;
+    if (page > 1 || data.has_more) {
+      const previous = button('Previous', () => search(page - 1));
+      const next = button('Next', () => search(page + 1));
+      previous.disabled = page <= 1;
+      next.disabled = !data.has_more;
+      pagination.replaceChildren(previous, element('span', {}, 'Page ' + page), next);
+      pagination.hidden = false;
+    }
+  } catch (error) {
+    if (controller.signal.aborted) return;
+    status.textContent = error.status === 404 ? 'No cards match this query.' : error.message;
+  }
+}
+
+function openDialog(title, content) {
+  const body = byId('dialog-body');
+  body.replaceChildren(
+    element('div', { class: 'dialog-head' }, element('h2', { id: 'dialog-title' }, title),
+      button('×', () => dialog.close(), 'button square', 'Close dialog')),
+    content);
+  if (!dialog.open) dialog.showModal();
+}
+
+function showCard(card, entry) {
+  const art = image(card.images[0]?.normal, 'card-image', card.name);
+  const artColumn = element('div', {}, art);
+  if (card.images.length > 1) {
+    let face = 0;
+    artColumn.append(button('Flip card', () => {
+      face = (face + 1) % card.images.length;
+      artColumn.firstChild.replaceWith(image(card.images[face].normal, 'card-image', card.name + ' face ' + (face + 1)));
+    }));
+  }
+  const url = safeUrl(card.url, ['scryfall.com']);
+  const details = element('div', { class: 'preview-text' },
+    element('p', {}, manaSymbols(card.mana)),
+    element('p', {}, card.type),
+    element('p', { class: 'text-block' }, card.text),
+    element('p', { class: 'muted' }, card.setName ?? '', card.number ? ' · ' + card.number : '', card.eur ? ' · €' + card.eur : ''),
+    url ? element('p', {}, element('a', { href: url, target: '_blank', rel: 'noopener noreferrer' }, 'View on Scryfall ↗')) : null);
+  if (entry) {
+    const destination = element('select', { 'aria-label': 'Move card to zone' }, selectOptions(Object.entries(BOARDS), entry.board));
+    const move = button('Move', () => {
+      if (destination.value === entry.board) return;
+      updateDeck(deck => {
+        deck.entries = deck.entries.filter(row => row.id !== entry.id);
+        addCard(deck, destination.value, card, entry.quantity);
+      });
+      dialog.close();
+    });
+    details.append(element('div', { class: 'dialog-actions' }, destination, move,
+      button('Remove all copies', () => {
+        updateDeck(deck => { deck.entries = deck.entries.filter(row => row.id !== entry.id); });
+        dialog.close();
+      }, 'button danger')));
+    if (card.printsQuery) {
+      const choices = element('div', { class: 'print-options' });
+      details.append(button('Change printing', function () {
+        this.disabled = true;
+        showPrintings(entry, choices, 1);
+      }), choices);
+    }
+  } else {
+    details.append(button('Add to ' + BOARDS[byId('target').value].toLowerCase(), () => {
+      updateDeck(deck => addCard(deck, byId('target').value, card));
+      dialog.close();
+    }, 'button primary'));
+  }
+  openDialog(card.name, element('div', { class: 'preview' }, artColumn, details));
+}
+
+async function showPrintings(entry, choices, page) {
+  choices.textContent = 'Loading printings…';
+  try {
+    const data = await api('/api/search?' + new URLSearchParams({ q: entry.card.printsQuery, prints: '1', page }));
+    const options = data.data.map(normalizeCard);
+    const picker = element('select', { 'aria-label': 'Choose a printing' }, selectOptions(
+      [['', 'Choose a printing'], ...options.map(card => [card.id, card.setName + ' · #' + card.number])], ''));
+    const use = button('Use printing', () => {
+      const printing = options.find(card => card.id === picker.value);
+      if (!printing || printing.id === entry.card.id) return;
+      updateDeck(deck => {
+        deck.entries = deck.entries.filter(row => row.id !== entry.id);
+        addCard(deck, entry.board, printing, entry.quantity);
+      });
+      dialog.close();
+    }, 'button primary');
+    use.disabled = true;
+    picker.addEventListener('change', () => { use.disabled = !picker.value || picker.value === entry.card.id; });
+    choices.replaceChildren(picker, use);
+    if (page > 1) choices.append(button('Previous printings', () => showPrintings(entry, choices, page - 1)));
+    if (data.has_more) choices.append(button('More printings', () => showPrintings(entry, choices, page + 1)));
+  } catch (error) {
+    choices.replaceChildren(element('p', { class: 'dialog-error' }, error.message),
+      button('Retry printings', () => showPrintings(entry, choices, page)));
+  }
+}
+
+function deckSettings(deck) {
+  const name = element('input', { required: '', maxlength: '100', autofocus: '' });
+  name.value = deck?.name ?? '';
+  const format = element('select', {}, selectOptions(Object.entries(FORMATS).map(([key, [label]]) => [key, label]),
+    deck?.format ?? 'commander'));
+  const form = element('form', { class: 'dialog-form' },
+    element('label', {}, 'Deck name', name), element('label', {}, 'Format', format));
+  const actions = element('div', { class: 'dialog-actions' },
+    element('button', { type: 'submit', class: 'button primary' }, deck ? 'Save settings' : 'Create deck'));
+  if (deck) {
+    actions.append(button('Duplicate', () => {
+      const copy = newDeck((deck.name + ' copy').slice(0, 100), deck.format);
+      copy.entries = structuredClone(deck.entries).map(entry => ({ ...entry, id: crypto.randomUUID() }));
+      copy.notes = deck.notes;
+      state.decks.push(copy);
+      selectDeck(copy.id);
+      dialog.close();
+    }), button('Delete deck', () => {
+      openDialog('Delete ' + deck.name + '?', element('div', { class: 'dialog-form' },
+        element('p', {}, 'This permanently removes the deck from this browser.'),
+        element('div', { class: 'dialog-actions' }, button('Cancel', () => deckSettings(deck)),
+          button('Delete deck', () => {
+            state.decks = state.decks.filter(item => item.id !== deck.id);
+            if (!state.decks.length) state.decks.push(newDeck());
+            state.active = state.decks[0].id;
+            selectDeck(state.active);
+            if (searchParams && byId('format-filter').checked) startSearch();
+            dialog.close();
+          }, 'button danger'))));
+    }, 'button danger'));
+  }
+  form.append(actions);
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    const nameValue = name.value.trim();
+    if (!nameValue) {
+      name.setCustomValidity('Enter a deck name.');
+      name.reportValidity();
+      return;
+    }
+    if (deck) {
+      updateDeck(item => { item.name = nameValue; item.format = format.value; });
+      if (searchParams && byId('format-filter').checked) startSearch();
+    } else {
+      const created = newDeck(nameValue, format.value);
+      state.decks.push(created);
+      view = 'List';
+      selectDeck(created.id);
+    }
+    dialog.close();
+  });
+  name.addEventListener('input', () => name.setCustomValidity(''));
+  openDialog(deck ? 'Deck settings' : 'New deck', form);
+}
+
+function canonicalName(name) {
+  return name.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[‘’]/g, "'")
+    .replace(/\s*\/\/\s*/g, ' // ').trim().toLowerCase();
+}
+
+async function resolveList(rows) {
+  const identifiers = new Map(rows.map(row => [identifierKey(row.identifier), row.identifier]));
+  const keys = [...identifiers.keys()];
+  const matches = new Map();
+  for (let index = 0; index < keys.length; index += 75) {
+    const chunk = keys.slice(index, index + 75);
+    const { data } = await api('/api/collection', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ identifiers: chunk.map(key => identifiers.get(key)) }),
+    });
+    const prints = new Map();
+    const names = new Map();
+    for (const raw of data) {
+      const card = normalizeCard(raw);
+      prints.set(identifierKey({ set: card.set, collector_number: card.number }), card);
+      const aliases = [raw.name, raw.flavor_name, raw.printed_name, ...(raw.card_faces ?? []).map(face => face.name)];
+      for (const alias of aliases.filter(Boolean)) names.set(canonicalName(alias), card);
+    }
+    for (const key of chunk) {
+      const identifier = identifiers.get(key);
+      const card = identifier.name ? names.get(canonicalName(identifier.name)) : prints.get(key);
+      if (card) matches.set(key, card);
+    }
+  }
+  return { matches, missing: rows.filter(row => !matches.has(identifierKey(row.identifier))) };
+}
+
+function showImport() {
+  const list = element('textarea', { required: '', maxlength: '90000', spellcheck: 'false', autofocus: '',
+    placeholder: 'Commander\n1 Giada, Font of Hope\n\nDeck\n1 Sol Ring\n24 Plains' });
+  const mode = element('select', {}, selectOptions([['merge', 'Add to current deck'], ['replace', 'Replace current decklist']], 'merge'));
+  const status = element('p', { class: 'dialog-error', role: 'status' });
+  const submit = element('button', { type: 'submit', class: 'button primary' }, 'Import cards');
+  const form = element('form', { class: 'dialog-form' },
+    element('p', { class: 'muted' }, 'Paste a Moxfield, Arena, or plain-text list. Include quantities and optional section headers.'),
+    element('label', {}, 'Decklist', list), element('label', {}, 'Import mode', mode), status, submit);
+  const deck = currentDeck();
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    const { rows, errors } = parseList(list.value);
+    if (errors.length || !rows.length) {
+      status.textContent = errors.length ? 'Check these lines:\n' + errors.join('\n') : 'Enter at least one card.';
+      return;
+    }
+    const importMode = mode.value;
+    submit.disabled = list.disabled = mode.disabled = true;
+    status.textContent = 'Looking up ' + rows.length + ' decklist lines…';
+    try {
+      const { matches, missing } = await resolveList(rows);
+      if (!form.isConnected || !dialog.open || currentDeck() !== deck) return;
+      if (missing.length) {
+        status.textContent = 'Could not match these cards. Correct the entries and retry:\n' + missing.map(row =>
+          row.name + (row.identifier.set ? ' (' + row.identifier.set.toUpperCase() + ') ' + row.identifier.collector_number : '')).join('\n');
+        return;
+      }
+      updateDeck(item => {
+        if (importMode === 'replace') item.entries = [];
+        for (const row of rows) addCard(item, row.board, matches.get(identifierKey(row.identifier)), row.quantity);
+      });
+      dialog.close();
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      submit.disabled = list.disabled = mode.disabled = false;
+    }
+  });
+  openDialog('Import decklist', form);
+}
+
+function showExport() {
+  const deck = currentDeck();
+  const text = exportList(deck);
+  const output = element('textarea', { readonly: '', 'aria-label': 'Exported decklist' });
+  output.value = text;
+  const status = element('p', { class: 'muted', role: 'status' });
+  openDialog('Export decklist', element('div', { class: 'dialog-form' }, output,
+    element('div', { class: 'dialog-actions' }, button('Copy', async () => {
+      try {
+        await navigator.clipboard.writeText(text);
+        status.textContent = 'Decklist copied.';
+      } catch {
+        output.select();
+        status.textContent = 'Text selected. Use Ctrl+C or Command+C to copy.';
+      }
+    }, 'button primary'), button('Download .txt', () => {
+      const url = URL.createObjectURL(new Blob([text + '\n'], { type: 'text/plain;charset=utf-8' }));
+      const filename = deck.name.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').replace(/[. ]+$/, '') || 'decklist';
+      element('a', { href: url, download: filename + '.txt' }).click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    })), status));
+}
+
+byId('target').replaceChildren(...selectOptions(Object.entries(BOARDS), 'main'));
+byId('search-form').addEventListener('submit', event => {
+  event.preventDefault();
+  startSearch();
+});
+byId('format-filter').addEventListener('change', () => { if (searchParams) startSearch(); });
+byId('new-deck').addEventListener('click', () => deckSettings());
+byId('settings').addEventListener('click', () => deckSettings(currentDeck()));
+byId('import').addEventListener('click', showImport);
+byId('export').addEventListener('click', showExport);
+byId('retry-load').addEventListener('click', openLibrary);
+byId('retry-save').addEventListener('click', () => library.flush());
+window.addEventListener('beforeunload', event => {
+  if (library.hasUnsavedChanges) event.preventDefault();
+});
+renderSuggestions();
+openLibrary();

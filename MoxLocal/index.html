@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MoxLocal — MTG deck manager</title>
+  <link rel="icon" href="/mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.mjs"></script>
+</head>
+<body>
+  <section id="startup" class="startup" aria-labelledby="startup-title">
+    <h1 id="startup-title">MoxLocal</h1>
+    <p id="startup-status" role="status">Opening your deck library…</p>
+    <button id="retry-load" class="button" type="button" hidden>Retry</button>
+  </section>
+  <div id="shell" class="shell" hidden>
+    <aside class="sidebar" aria-label="Deck library">
+      <header class="brand">
+        <img src="/mark.svg" alt="" width="40" height="40">
+        <div><strong>MoxLocal</strong><small>MTG deck manager</small></div>
+      </header>
+      <div class="library-head"><h2>Your decks</h2><span id="library-count"></span></div>
+      <nav id="library" aria-label="Saved decks"></nav>
+      <button id="new-deck" class="new-deck" type="button"><span aria-hidden="true">＋</span> New deck</button>
+      <footer class="sidebar-footer">
+        <span class="status-dot" aria-hidden="true"></span><span id="save-status" role="status"></span>
+        <button id="retry-save" class="button" type="button" hidden>Retry save</button>
+        <a href="https://scryfall.com/" target="_blank" rel="noopener noreferrer">Card data by Scryfall ↗</a>
+      </footer>
+    </aside>
+    <main>
+      <header class="cover" id="cover">
+        <div class="cover-art" id="cover-art"></div>
+        <div class="cover-content">
+          <span class="format-label" id="deck-format"></span>
+          <h1 id="deck-name"></h1>
+          <div class="cover-meta"><span id="deck-count"></span><span id="deck-colors" class="colors"></span></div>
+        </div>
+        <button id="settings" class="button cover-button" type="button">Deck settings</button>
+      </header>
+      <section class="workspace" aria-label="Deck editor">
+        <div class="deck-panel">
+          <div class="toolbar">
+            <div id="views" class="views" aria-label="Deck view"></div>
+            <div class="toolbar-actions">
+              <button id="import" class="button" type="button">Import</button>
+              <button id="export" class="button" type="button">Export</button>
+            </div>
+          </div>
+          <section id="deck-pane" aria-label="Deck contents"></section>
+        </div>
+        <aside class="finder" aria-labelledby="search-heading">
+          <div class="finder-head">
+            <h2 id="search-heading">Find cards</h2>
+            <form id="search-form">
+              <label class="sr-only" for="query">Card name or Scryfall syntax</label>
+              <input id="query" type="search" placeholder="Card name or Scryfall syntax" required maxlength="550">
+              <button class="button primary" type="submit">Search</button>
+            </form>
+            <div class="finder-options">
+              <label class="add-label" for="target">Add to <select id="target"></select></label>
+              <label class="filter-label"><input id="format-filter" type="checkbox"> Filter by format</label>
+            </div>
+          </div>
+          <div id="search-status" role="status"></div>
+          <div id="search-results"></div>
+          <div id="search-pagination" class="pagination" hidden></div>
+        </aside>
+      </section>
+    </main>
+  </div>
+  <dialog id="dialog" aria-labelledby="dialog-title"><div id="dialog-body"></div></dialog>
+</body>
+</html>
