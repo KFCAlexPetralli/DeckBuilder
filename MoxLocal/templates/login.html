@@ -14,6 +14,9 @@
     <form class="dialog-form" action="/login" method="post">
       <label for="key">Access key</label>
       <input type="password" name="key" id="key" autocomplete="current-password" required autofocus>
+      <div><input id="remember" type="checkbox" name="remember" {% if request.form.get('remember') == 'on' %}checked{% endif %}>
+        <label for="remember" style="display:inline">Remember me for 30 days on this device</label>
+      </div>
       {% if failed %}<p role="alert">Incorrect access key. Try again.</p>{% endif %}
       <button class="button primary" type="submit">Sign in</button>
     </form>

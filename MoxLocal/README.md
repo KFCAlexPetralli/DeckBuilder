@@ -51,7 +51,7 @@ Push the MoxLocal source files to a GitHub repository and connect it as a Python
 | Build Command | `pip install -r requirements.txt` |
 | Start Command | `gunicorn --bind 0.0.0.0:$PORT 'server:create_app()'` |
 
-In **Environment Variables**, add `MOXLOCAL_ACCESS_KEY` and set its value to a long random password from a password generator. Keep the value in Render and share it privately. Open the HTTPS `onrender.com` URL. Enter only your access key on the sign-in page. The server sets a signed, HTTP-only session cookie. Profiles organize separate libraries under that shared key. Anyone with the key can open any profile. Change the environment variable and redeploy to rotate the key.
+In **Environment Variables**, add `MOXLOCAL_ACCESS_KEY` and set its value to a long random password from a password generator. Keep the value in Render and share it privately. Open the HTTPS `onrender.com` URL. Enter only your access key on the sign-in page. On a trusted device, select **Remember me** for a fixed 30 days. Otherwise the cookie lasts for the browser session, up to 30 days. The app stores a signed, HTTP-only cookie without the key. Use **Switch profile → Sign out** to clear it. Browser deck backups remain on the device. Profiles organize separate libraries under that shared key. Anyone with the key can open any profile. Change the environment variable and redeploy to rotate the key.
 
 If startup reports a missing access key, open the service's **Environment** tab, check that `MOXLOCAL_ACCESS_KEY` has a value, and choose **Save and deploy**. Render supplies the public hostname automatically.
 

@@ -9,6 +9,12 @@
   <script type="module" src="/app.mjs"></script>
 </head>
 <body>
+  <dialog id="expired">
+    <h2>Sign in again</h2>
+    <p>Your session ended. Sign in in a new tab, then return here and retry.</p>
+    <a href="/login" target="_blank" rel="noopener">Enter access key</a>
+    <form method="dialog"><button class="button">Close</button></form>
+  </dialog>
   <section id="startup" class="startup" aria-labelledby="startup-title">
     <h1 id="startup-title">MoxLocal</h1>
     <p id="startup-status" role="status">Loading profiles…</p>
@@ -18,6 +24,9 @@
         <label for="profile-name">New profile name</label>
         <input id="profile-name" required maxlength="60" autocomplete="off">
         <button class="button">Create profile</button>
+      </form>
+      <form action="/logout" method="post">
+        <button class="button">Sign out</button>
       </form>
     </div>
     <button id="retry-load" class="button" type="button" hidden>Retry</button>

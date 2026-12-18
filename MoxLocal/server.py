@@ -3,6 +3,7 @@ import json
 import os
 import re
 from collections import OrderedDict
+from datetime import timedelta
 from http.client import HTTPException as HTTPClientError
 from pathlib import Path
 from secrets import compare_digest
@@ -125,6 +126,8 @@ def create_app(scryfall=None, database_path=None):
     if access_key:
         app.config.update(
             SECRET_KEY=hashlib.sha256(b"deckbuilder-session-v1:" + access_key).digest(),
+            PERMANENT_SESSION_LIFETIME=timedelta(days=30),
+            SESSION_REFRESH_EACH_REQUEST=False,
             SESSION_COOKIE_NAME="deckbuilder_session",
             SESSION_COOKIE_SECURE=bool(render_host),
             SESSION_COOKIE_HTTPONLY=True,
@@ -179,9 +182,16 @@ def create_app(scryfall=None, database_path=None):
             if compare_digest(request.form.get("key", "").encode("utf-8"), access_key):
                 session.clear()
                 session["authenticated"] = True
+                session.permanent = request.form.get("remember") == "on"
                 return redirect("/", code=303)
             return render_template("login.html", failed=True), 401
         return render_template("login.html", failed=False)
+
+    @app.post("/logout")
+    def logout():
+        if access_key:
+            session.clear()
+        return redirect("/login", code=303)
 
     @app.after_request
     def prevent_caching_protected_pages(response):

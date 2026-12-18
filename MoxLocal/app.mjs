@@ -379,6 +379,7 @@ function renderHand(deck) {
 
 async function api(path, options) {
   const response = await fetch(path, options);
+  if (response.status === 401) window.dispatchEvent(new Event("session-expired"));
   const data = await response.json();
   if (!response.ok) throw Object.assign(new Error(data.details || 'Scryfall request failed.'), { status: response.status });
   return data;
@@ -724,5 +725,9 @@ byId('choose-another-profile').addEventListener('click', () => openProfiles());
 byId('retry-save').addEventListener('click', () => library.flush());
 window.addEventListener('beforeunload', event => {
   if (library?.hasUnsavedChanges) event.preventDefault();
+});
+window.addEventListener('session-expired', () => {
+  const prompt = byId('expired');
+  if (!prompt.open) prompt.showModal();
 });
 openProfiles(true);

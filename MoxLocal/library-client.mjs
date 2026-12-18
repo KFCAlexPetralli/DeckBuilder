@@ -218,6 +218,7 @@ export async function requestLibrary(path, method = 'GET', payload) {
     options.body = JSON.stringify(payload);
   }
   const response = await fetch('/api/library' + path, options);
+  if (response.status === 401) window.dispatchEvent(new Event('session-expired'));
   if (response.status === 204) return;
   const data = await response.json();
   if (!response.ok) throw Object.assign(new Error(data.details || 'Deck library request failed.'), { status: response.status });
