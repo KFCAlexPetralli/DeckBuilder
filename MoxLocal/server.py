@@ -14,6 +14,8 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 from flask import Flask, jsonify, request, send_from_directory
 from werkzeug.exceptions import HTTPException
 
+from card_thumbnails import ThumbnailCache, create_thumbnail_blueprint
+
 from deck_repository import DeckRepository
 from library_api import create_library_blueprint
 
@@ -124,6 +126,7 @@ def create_app(scryfall=None, database_path=None):
         database_path or os.environ.get("MOXLOCAL_DB_PATH") or APP_DIR / "instance" / "moxlocal.sqlite3"
     )
     app.register_blueprint(create_library_blueprint(repository))
+    app.register_blueprint(create_thumbnail_blueprint(ThumbnailCache(build_opener(NoRedirects()))))
 
     def json_response(body, status=200):
         response = jsonify(body)

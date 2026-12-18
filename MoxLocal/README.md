@@ -24,9 +24,17 @@ Open [http://127.0.0.1:4173](http://127.0.0.1:4173) in your browser. The Flask b
 
 ## Storage
 
+Each edit saves a copy of the profile’s decks, cards and notes in browser localStorage before the SQLite request. Use the same site address and Chrome profile. After a free host resets SQLite, open each profile you want to restore. The app recreates missing profiles and saves their browser copies back to SQLite. If the service resets while you are editing, reload when prompted. Unsynced edits that conflict with a newer server deck appear as a separate recovered deck.
+
+Check the save status. If browser storage is full or disabled, export your decks before a server reset. Clearing site data, changing domains or closing an incognito session can remove access to browser copies. Anyone using that browser profile can read them. Keep separate backups for important decks.
+
 Decks, notes, and saved card details are stored in the SQLite file `instance/moxlocal.sqlite3` inside the MoxLocal folder. The Flask backend uses Python’s built-in `sqlite3` module. To back up the whole library, stop MoxLocal before copying the database file. Text exports contain card names, printings, and zones.
 
 When upgrading, open MoxLocal once from the original browser profile at the same address you previously used. The app imports that browser’s old deck library into SQLite, keeping existing SQLite decks with matching IDs. You can then open the SQLite library from another browser profile on the same machine.
+
+Choose **Default** to open decks saved before profiles were introduced. Use **Create profile** for a separate deck library and **Switch profile** to change libraries. Each browser tab or window keeps its own profile and selected deck. Multiple windows can edit different decks in the same profile. If two windows edit the same deck, the later conflicting save is flagged.
+
+The **Visual** view uses small Scryfall thumbnails. Flask starts loading the first thumbnails for the selected section in the background and caches downloaded images in memory. Opening an individual card still shows the larger image.
 
 The frontend uses `DeckLibraryClient` to read and save through the Flask library API. The API uses `DeckRepository` for SQLite access. Saved card details remain available without internet access while MoxLocal is running. Search, decklist card lookups, printing lookup, and uncached card images require a connection to Scryfall.
 
@@ -43,6 +51,8 @@ Push the MoxLocal source files to a GitHub repository and connect it as a Python
 | Build Command | `pip install -r requirements.txt` |
 | Start Command | `gunicorn --bind 0.0.0.0:$PORT 'server:create_app()'` |
 
-In **Environment Variables**, add `MOXLOCAL_ACCESS_KEY` and set its value to a long random password from a password generator. Keep the value in Render and share it privately. Open the HTTPS `onrender.com` URL. At the browser sign-in prompt, enter `moxlocal` as the username and your access key as the password. Everyone who has the key can view and edit the same hosted library. Change the environment variable and redeploy to rotate the key.
+In **Environment Variables**, add `MOXLOCAL_ACCESS_KEY` and set its value to a long random password from a password generator. Keep the value in Render and share it privately. Open the HTTPS `onrender.com` URL. At the browser sign-in prompt, enter `moxlocal` as the username and your access key as the password. Profiles organize separate libraries under that shared key. Anyone with the key can open any profile. Change the environment variable and redeploy to rotate the key.
+
+If startup reports a missing access key, open the service's **Environment** tab, check that `MOXLOCAL_ACCESS_KEY` has a value, and choose **Save and deploy**. Render supplies the public hostname automatically.
 
 For durable deck storage, choose paid compute, attach a persistent disk mounted at `/var/data`, and set `MOXLOCAL_DB_PATH` to `/var/data/moxlocal.sqlite3`. The free service can be used for a demo. Its SQLite file is erased on restart, redeploy, or spin-down. The deployed copy starts with its own library. Keep your local `instance/` directory out of the GitHub repository.

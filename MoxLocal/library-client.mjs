@@ -1,10 +1,70 @@
 const LEGACY_KEY = 'moxlocal.library.v1';
 const MIGRATED_KEY = 'moxlocal.library.sqlite-imported';
 
+const PREFIX = 'moxlocal.backup.v2.';
+
+function readBackup(key) {
+  try {
+    const data = JSON.parse(localStorage.getItem(key));
+    if (data && PREFIX + data.profile.id === key && Array.isArray(data.decks)
+        && data.decks.every(deck => deck?.id && Array.isArray(deck.entries))
+        && Array.isArray(data.pending)) return data;
+  } catch {
+    // Storage can be unavailable or contain invalid JSON.
+  }
+}
+
+export function includeBackups(profiles) {
+  try {
+    for (const key of Object.keys(localStorage)) {
+      if (!key.startsWith(PREFIX)) continue;
+      const profile = readBackup(key)?.profile;
+      if (profile && !profiles.some(item => item.id === profile.id)) {
+        profiles.push({ ...profile, restore: true });
+      }
+    }
+  } catch {
+    // SQLite still works when site storage is disabled.
+  }
+  return profiles;
+}
+
+// Flask can serialize object keys in a different order from the browser.
+function same(a, b) {
+  const sorted = (_, value) => value && typeof value === 'object' && !Array.isArray(value)
+    ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value;
+  return JSON.stringify(a, sorted) === JSON.stringify(b, sorted);
+}
+
+function recover(library, backup) {
+  const decks = new Map(library.decks.map(deck => [deck.id, deck]));
+  const reset = library.database !== backup.database;
+  const pending = new Map(backup.pending.map(change => [change.id, change.before]));
+  for (const deck of backup.decks) {
+    const current = decks.get(deck.id);
+    if (reset && !current) decks.set(deck.id, deck);
+    else if (pending.has(deck.id) && !same(current, deck)) {
+      if (same(current ?? null, pending.get(deck.id))) decks.set(deck.id, deck);
+      else {
+        const id = crypto.randomUUID();
+        decks.set(id, { ...deck, id, name: deck.name + ' (recovered)' });
+      }
+    }
+  }
+  for (const [id, before] of pending) {
+    if (!backup.decks.some(deck => deck.id === id) && same(decks.get(id), before)) decks.delete(id);
+  }
+  return [...decks.values()];
+}
+
 export class DeckLibraryClient {
-  constructor(onStatus) {
+  constructor(profile, onStatus) {
+    this.profile = { id: profile.id, name: profile.name };
+    this.restore = profile.restore;
+    this.key = PREFIX + profile.id;
     this.onStatus = onStatus;
-    this.revision = 0;
+    this.saved = [];
+    this.last = [];
     this.pending = null;
     this.queued = null;
     this.saving = false;
@@ -15,18 +75,62 @@ export class DeckLibraryClient {
     return Boolean(this.pending || this.queued);
   }
 
+  select(active) {
+    this.active = active;
+    const backup = readBackup(this.key);
+    if (backup) this.write({ ...backup, active });
+  }
+
+  write(data) {
+    try {
+      localStorage.setItem(this.key, JSON.stringify(data));
+      this.local = true;
+    } catch {
+      this.local = false;
+    }
+  }
+
+  // Merge only this tab's edits, preserving other tabs' decks and pending writes.
+  backup(decks, initial = false) {
+    const old = !initial && readBackup(this.key);
+    const items = new Map((old ? old.decks : decks).map(deck => [deck.id, deck]));
+    const pending = new Map((old ? old.pending : []).map(item => [item.id, item.before]));
+    if (old) {
+      for (const { id, after } of deckChanges(this.last, decks)) {
+        if (after) items.set(id, after);
+        else items.delete(id);
+      }
+    }
+    for (const { id, before } of deckChanges(this.saved, decks)) pending.set(id, before);
+    for (const deck of this.saved) {
+      if (pending.has(deck.id) && same(deck, items.get(deck.id))) pending.delete(deck.id);
+    }
+    for (const id of pending.keys()) {
+      if (!items.has(id) && !this.saved.some(deck => deck.id === id)
+          && !decks.some(deck => deck.id === id)) pending.delete(id);
+    }
+    this.last = structuredClone(decks);
+    this.write({ profile: this.profile, database: this.database, active: this.active,
+      decks: [...items.values()], pending: Array.from(pending, ([id, before]) => ({ id, before })) });
+  }
+
   async load() {
+    const backup = readBackup(this.key);
+    if (this.restore && backup) {
+      await requestLibrary('/profiles', 'POST', { name: this.profile.name, restoreId: this.profile.id });
+      this.restore = false;
+    }
     let legacy;
     try {
-      if (!localStorage.getItem(MIGRATED_KEY)) {
+      if (this.profile.id === 'default' && !localStorage.getItem(MIGRATED_KEY)) {
         legacy = JSON.parse(localStorage.getItem(LEGACY_KEY));
       }
     } catch {
-      // Browser storage is only needed to recover decks from the old version.
+      // Continue without legacy data.
     }
     const library = legacy?.decks?.length
-      ? await this.request('/import', 'POST', legacy)
-      : await this.request();
+      ? await requestLibrary('/import', 'POST', legacy)
+      : await requestLibrary(this.profilePath);
     if (legacy?.decks?.length) {
       try {
         localStorage.setItem(MIGRATED_KEY, '1');
@@ -34,52 +138,79 @@ export class DeckLibraryClient {
         // The database can recognize repeated imports of the same library.
       }
     }
-    this.revision = library.revision;
-    this.onStatus('SQLite library ready');
-    return { active: library.active, decks: library.decks };
+    this.saved = structuredClone(library.decks);
+    this.database = library.database;
+    this.active = backup?.active ?? library.active;
+    const decks = backup ? recover(library, backup) : library.decks;
+    this.backup(decks, true);
+    if (deckChanges(this.saved, decks).length) {
+      this.queued = structuredClone(decks);
+      this.flush();
+    } else {
+      this.onStatus(this.local ? 'SQLite and browser ready' : 'SQLite only · browser storage unavailable');
+    }
+    return { active: this.active, decks };
   }
 
-  save(library) {
-    this.queued = structuredClone(library);
+  get profilePath() {
+    return '/profiles/' + encodeURIComponent(this.profile.id);
+  }
+
+  save(decks, active) {
+    this.active = active;
+    this.backup(decks);
+    this.queued = structuredClone(decks);
     this.flush();
   }
 
   async flush() {
     if (this.saving || this.conflicted || !this.hasUnsavedChanges) return;
     this.saving = true;
-    this.onStatus('Saving to SQLite…');
+    this.onStatus(this.local ? 'Saved in browser · saving to SQLite…' : 'Browser storage unavailable · saving to SQLite…');
     try {
       while (this.hasUnsavedChanges) {
         if (!this.pending) {
           this.pending = this.queued;
           this.queued = null;
         }
-        const result = await this.request('', 'PUT', { ...this.pending, revision: this.revision });
-        this.revision = result.revision;
+        const changes = deckChanges(this.saved, this.pending);
+        if (changes.length) await requestLibrary(this.profilePath, 'PATCH', { changes, database: this.database });
+        this.saved = this.pending;
         this.pending = null;
       }
-      this.onStatus('Saved to SQLite');
+      this.backup(this.saved);
+      this.onStatus(this.local ? 'Saved to SQLite and browser' : 'SQLite only · browser storage full or disabled');
     } catch (error) {
-      if (error.status === 409) {
+      if (error.status === 409 || error.status === 404) {
         this.conflicted = true;
-        this.onStatus('Another tab saved changes. Export unsaved decklists before reloading.');
+        this.onStatus(this.local ? 'Server changed. Browser copy saved. Reload to recover.' : 'Save conflict. Export before reloading.');
       } else {
-        this.onStatus('Deck changes could not be saved.', true);
+        this.onStatus(this.local ? 'Saved in browser only. Retry SQLite save.' : 'Save failed. Export your decks.', true);
       }
     } finally {
       this.saving = false;
     }
   }
 
-  async request(path = '', method = 'GET', payload) {
-    const options = { method, signal: AbortSignal.timeout(15_000) };
-    if (payload !== undefined) {
-      options.headers = { 'Content-Type': 'application/json' };
-      options.body = JSON.stringify(payload);
-    }
-    const response = await fetch('/api/library' + path, options);
-    const data = await response.json();
-    if (!response.ok) throw Object.assign(new Error(data.details || 'Deck library request failed.'), { status: response.status });
-    return data;
+}
+
+function deckChanges(previous, next) {
+  const before = new Map(previous.map(deck => [deck.id, deck]));
+  const after = new Map(next.map(deck => [deck.id, deck]));
+  const ids = new Set([...before.keys(), ...after.keys()]);
+  return Array.from(ids, id => ({ id, before: before.get(id) ?? null, after: after.get(id) ?? null }))
+    .filter(change => JSON.stringify(change.before) !== JSON.stringify(change.after));
+}
+
+export async function requestLibrary(path, method = 'GET', payload) {
+  const options = { method, signal: AbortSignal.timeout(15_000) };
+  if (payload !== undefined) {
+    options.headers = { 'Content-Type': 'application/json' };
+    options.body = JSON.stringify(payload);
   }
+  const response = await fetch('/api/library' + path, options);
+  if (response.status === 204) return;
+  const data = await response.json();
+  if (!response.ok) throw Object.assign(new Error(data.details || 'Deck library request failed.'), { status: response.status });
+  return data;
 }

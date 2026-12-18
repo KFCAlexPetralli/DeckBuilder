@@ -11,8 +11,17 @@
 <body>
   <section id="startup" class="startup" aria-labelledby="startup-title">
     <h1 id="startup-title">MoxLocal</h1>
-    <p id="startup-status" role="status">Opening your deck library…</p>
+    <p id="startup-status" role="status">Loading profiles…</p>
+    <div id="profile-picker" hidden>
+      <div id="profile-list" class="profile-list" aria-label="Profiles"></div>
+      <form id="profile-form" class="dialog-form">
+        <label for="profile-name">New profile name</label>
+        <input id="profile-name" required maxlength="60" autocomplete="off">
+        <button class="button">Create profile</button>
+      </form>
+    </div>
     <button id="retry-load" class="button" type="button" hidden>Retry</button>
+    <button id="choose-another-profile" class="button" type="button" hidden>Choose another profile</button>
   </section>
   <div id="shell" class="shell" hidden>
     <aside class="sidebar" aria-label="Deck library">
@@ -20,6 +29,7 @@
         <img src="/mark.svg" alt="" width="40" height="40">
         <div><strong>MoxLocal</strong><small>MTG deck manager</small></div>
       </header>
+      <button id="switch-profile" class="new-deck" type="button">Switch profile</button>
       <div class="library-head"><h2>Your decks</h2><span id="library-count"></span></div>
       <nav id="library" aria-label="Saved decks"></nav>
       <button id="new-deck" class="new-deck" type="button"><span aria-hidden="true">＋</span> New deck</button>

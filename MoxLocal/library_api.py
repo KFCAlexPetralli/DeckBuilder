@@ -1,10 +1,11 @@
 import json
 import math
+import re
 import sqlite3
 
 from flask import Blueprint, current_app, jsonify, request
 
-from deck_repository import LibraryConflict
+from deck_repository import LibraryConflict, ProfileNameTaken, ProfileNotFound
 
 
 FORMATS = {
@@ -29,12 +30,9 @@ def _valid_card(card):
     )
 
 
-def _library_payload():
-    payload = request.get_json(silent=True)
-    if not isinstance(payload, dict) or not isinstance(payload.get("decks"), list):
-        raise ValueError("Expected a deck library.")
+def _validate_decks(decks):
     ids = set()
-    for deck in payload["decks"]:
+    for deck in decks:
         if (
             not isinstance(deck, dict)
             or any(not isinstance(deck.get(field), str) for field in ("id", "name", "notes", "format"))
@@ -55,11 +53,18 @@ def _library_payload():
             ):
                 raise ValueError("Invalid card entry in library.")
             entry_ids.add(entry["id"])
+    json.dumps(decks, allow_nan=False)
+    return ids
+
+
+def _library_payload():
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict) or not isinstance(payload.get("decks"), list):
+        raise ValueError("Expected a deck library.")
+    ids = _validate_decks(payload["decks"])
     active = payload.get("active")
     if (ids and (not isinstance(active, str) or active not in ids)) or (not ids and active is not None):
         raise ValueError("Invalid active deck.")
-    # Refuse nonstandard JSON numbers in optional printing data, too.
-    json.dumps(payload["decks"], allow_nan=False)
     return payload
 
 
@@ -88,13 +93,60 @@ def create_library_blueprint(repository):
         payload = _library_payload()
         return jsonify(repository.import_browser_library(payload["decks"], payload.get("active")))
 
+    @api.get("/profiles")
+    def list_profiles():
+        return jsonify(repository.list_profiles())
+
+    @api.post("/profiles")
+    def create_profile():
+        payload = request.get_json(silent=True)
+        name = payload.get("name") if isinstance(payload, dict) else None
+        if not isinstance(name, str) or not 1 <= len(name.strip()) <= 60:
+            raise ValueError("Enter a profile name of 1 to 60 characters.")
+        restore_id = payload.get("restoreId")
+        if restore_id is not None and (not isinstance(restore_id, str) or not re.fullmatch("[0-9a-f]{32}", restore_id)):
+            raise ValueError("Invalid profile ID.")
+        return jsonify(repository.create_profile(name.strip(), restore_id)), 201
+
+    @api.get("/profiles/<profile_id>")
+    def load_profile(profile_id):
+        return jsonify(repository.load(profile_id))
+
+    @api.patch("/profiles/<profile_id>")
+    def save_profile(profile_id):
+        payload = request.get_json(silent=True)
+        changes = payload.get("changes") if isinstance(payload, dict) else None
+        if not isinstance(changes, list) or not changes:
+            raise ValueError("Expected deck changes.")
+        ids = set()
+        for change in changes:
+            if not isinstance(change, dict) or not {"id", "before", "after"} <= change.keys():
+                raise ValueError("Invalid deck change.")
+            deck_id = change["id"]
+            if not isinstance(deck_id, str) or not deck_id or deck_id in ids:
+                raise ValueError("Invalid deck ID.")
+            ids.add(deck_id)
+            for deck in (change["before"], change["after"]):
+                if deck is not None and _validate_decks([deck]) != {deck_id}:
+                    raise ValueError("Deck ID does not match its change.")
+        repository.apply_changes(profile_id, changes, payload.get("database"))
+        return "", 204
+
     @api.errorhandler(ValueError)
     def invalid_payload(error):
         return jsonify(details=str(error)), 400
 
     @api.errorhandler(LibraryConflict)
     def conflict(_error):
-        return jsonify(details="The deck library changed in another tab."), 409
+        return jsonify(details="This deck changed in another window."), 409
+
+    @api.errorhandler(ProfileNotFound)
+    def missing_profile(_error):
+        return jsonify(details="Profile not found."), 404
+
+    @api.errorhandler(ProfileNameTaken)
+    def duplicate_profile(_error):
+        return jsonify(details="A profile with that name already exists."), 409
 
     @api.errorhandler(sqlite3.Error)
     def database_error(error):

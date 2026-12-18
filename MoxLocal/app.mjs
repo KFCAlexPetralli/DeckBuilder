@@ -2,14 +2,12 @@ import {
   BOARDS, FORMATS, COLOR_NAMES, newDeck, normalizeCard, addCard, parseList, identifierKey,
   exportList, typeGroup, summarize, sampleHand,
 } from './deck.mjs';
-import { DeckLibraryClient } from './library-client.mjs';
+import { DeckLibraryClient, requestLibrary, includeBackups } from './library-client.mjs';
 
 const byId = id => document.getElementById(id);
 const dialog = byId('dialog');
-const library = new DeckLibraryClient((message, canRetry = false) => {
-  byId('save-status').textContent = message;
-  byId('retry-save').hidden = !canRetry;
-});
+let library;
+let retryLoad;
 let state;
 let view = 'List';
 let board = 'main';
@@ -17,22 +15,76 @@ let grouping = 'Type';
 let hand = null;
 let searchController;
 let searchParams;
+let warmedPreviews = '';
 
-async function openLibrary() {
-  byId('retry-load').hidden = true;
-  byId('startup-status').textContent = 'Opening your deck library…';
+function tabSetting(key, value) {
   try {
-    state = await library.load();
-    if (!state.decks.length) {
-      const deck = newDeck();
-      state = { active: deck.id, decks: [deck] };
+    if (value === undefined) return sessionStorage.getItem(key);
+    sessionStorage.setItem(key, value);
+  } catch {
+    // The open editor can still keep its own selection in memory.
+  }
+}
+
+async function openProfiles(resume = false) {
+  byId('shell').hidden = true;
+  byId('startup').hidden = false;
+  byId('profile-picker').hidden = true;
+  byId('retry-load').hidden = true;
+  byId('choose-another-profile').hidden = true;
+  byId('startup-status').textContent = 'Loading profiles…';
+  retryLoad = () => openProfiles(resume);
+  try {
+    const profiles = includeBackups(await requestLibrary('/profiles'));
+    const previous = resume && profiles.find(item => item.id === tabSetting('moxlocal.profile'));
+    if (previous) {
+      await openLibrary(previous);
+      return;
     }
+    byId('startup-status').textContent = 'Choose a profile.';
+    byId('profile-list').replaceChildren(...profiles.map(profile =>
+      button(profile.name, () => openLibrary(profile))));
+    byId('profile-picker').hidden = false;
+  } catch (error) {
+    byId('startup-status').textContent = 'Could not load profiles. ' + error.message;
+    byId('retry-load').hidden = false;
+  }
+}
+
+async function openLibrary(profile) {
+  byId('profile-picker').hidden = true;
+  byId('retry-load').hidden = true;
+  byId('choose-another-profile').hidden = true;
+  byId('startup-status').textContent = 'Opening your deck library…';
+  retryLoad = () => openLibrary(profile);
+  try {
+    library = new DeckLibraryClient(profile, (message, canRetry = false) => {
+      byId('save-status').textContent = message;
+      byId('retry-save').hidden = !canRetry;
+    });
+    state = await library.load();
+    if (!state.decks.length) state.decks.push(newDeck());
+    const previous = tabSetting('moxlocal.deck.' + profile.id);
+    state.active = state.decks.find(deck => deck.id === previous)?.id
+      ?? state.decks.find(deck => deck.id === state.active)?.id ?? state.decks[0].id;
+    tabSetting('moxlocal.profile', profile.id);
+    view = 'List';
+    board = 'main';
+    hand = null;
+    searchController?.abort();
+    searchParams = null;
+    byId('query').value = '';
+    byId('target').value = 'main';
+    byId('search-pagination').hidden = true;
+    renderSuggestions();
+    byId('switch-profile').textContent = 'Switch profile · ' + profile.name;
     render();
     byId('startup').hidden = true;
     byId('shell').hidden = false;
   } catch (error) {
     byId('startup-status').textContent = 'Could not open the deck library. ' + error.message;
     byId('retry-load').hidden = false;
+    byId('choose-another-profile').hidden = false;
   }
 }
 
@@ -41,7 +93,7 @@ function currentDeck() {
 }
 
 function save() {
-  library.save(state);
+  library.save(state.decks, state.active);
 }
 
 function element(tag, attributes = {}, ...children) {
@@ -72,11 +124,12 @@ function selectOptions(options, value) {
 }
 
 function selectDeck(id) {
-  const oldFormat = currentDeck().format;
+  const oldFormat = currentDeck()?.format;
   state.active = id;
+  library.select(id);
+  tabSetting('moxlocal.deck.' + library.profile.id, id);
   board = 'main';
   hand = null;
-  save();
   render();
   if (oldFormat !== currentDeck().format && byId('format-filter').checked && searchParams) startSearch();
 }
@@ -93,12 +146,34 @@ function safeUrl(value, domains) {
   return null;
 }
 
-function image(url, className, alt = '') {
-  const src = safeUrl(url, ['scryfall.io', 'scryfall.com']);
+function image(url, className, alt = '', { local = false, eager = false } = {}) {
+  const src = local ? url : safeUrl(url, ['scryfall.io', 'scryfall.com']);
   if (!src) return element('div', { class: 'image-placeholder' }, alt);
-  const picture = element('img', { src, class: className, alt, loading: 'lazy' });
+  const picture = element('img', { src, class: className, alt, loading: eager ? 'eager' : 'lazy' });
   picture.addEventListener('error', () => picture.replaceWith(element('div', { class: className + ' image-placeholder' }, alt)));
   return picture;
+}
+
+function thumbnailKey(card) {
+  const url = safeUrl(card.images[0]?.small, ['cards.scryfall.io']);
+  if (!url) return null;
+  const source = new URL(url);
+  const imagePath = source.pathname + source.search;
+  if (source.hostname === 'cards.scryfall.io' &&
+      /^\/small\/(front|back)\/[a-f0-9]\/[a-f0-9]\/[a-f0-9-]{36}\.jpg(?:\?[0-9]{1,16})?$/.test(imagePath)) {
+    return imagePath.slice('/small/'.length);
+  }
+  return null;
+}
+
+function preloadThumbnails(entries) {
+  const keys = [...new Set(entries.map(entry => thumbnailKey(entry.card)).filter(Boolean))].slice(0, 24);
+  const batch = keys.join('\n');
+  if (!batch || batch === warmedPreviews) return;
+  warmedPreviews = batch;
+  fetch('/api/thumbnails/preload', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(keys),
+  }).catch(() => {});
 }
 
 function manaSymbols(cost) {
@@ -213,17 +288,24 @@ function renderBoard(deck, summary) {
   }
   const sortedGroups = [...groups].sort(([a], [b]) =>
     grouping === 'Mana value' ? Number(a) - Number(b) : a.localeCompare(b));
+  const eager = new Set();
+  if (view === 'Visual') {
+    const visibleEntries = sortedGroups.flatMap(([, rows]) => rows);
+    preloadThumbnails(visibleEntries);
+    for (const entry of visibleEntries.slice(0, 12)) eager.add(entry.id);
+  }
   for (const [label, rows] of sortedGroups) {
     if (grouping !== 'None') {
       const quantity = rows.reduce((sum, row) => sum + row.quantity, 0);
       const title = grouping === 'Mana value' ? 'Mana value ' + label : label;
       pane.append(element('h3', { class: 'group-title' }, title + ' · ' + quantity));
     }
-    pane.append(element('ul', { class: view === 'Visual' ? 'visual-grid board-list' : 'board-list' }, rows.map(renderEntry)));
+    pane.append(element('ul', { class: view === 'Visual' ? 'visual-grid board-list' : 'board-list' },
+      rows.map(entry => renderEntry(entry, eager.has(entry.id)))));
   }
 }
 
-function renderEntry(entry) {
+function renderEntry(entry, eager) {
   const { card, id } = entry;
   const preview = () => showCard(card, entry);
   const editQuantity = (delta, control) => {
@@ -242,7 +324,9 @@ function renderEntry(entry) {
     element('span', { class: 'quantity', 'aria-label': 'Quantity' }, String(entry.quantity)), more);
   const name = button(card.name, preview, 'card-name');
   if (view === 'Visual') {
-    const artwork = button(image(card.images[0]?.normal, 'card-image', card.name), preview, 'card-name');
+    const key = thumbnailKey(card);
+    const artwork = button(image(key && '/api/thumbnails/' + key, 'card-image', card.name, { local: true, eager }),
+      preview, 'card-name');
     return element('li', { class: 'visual-card', id: 'entry-' + id }, artwork, name, actions);
   }
   return element('li', { class: 'card-row', id: 'entry-' + id },
@@ -464,17 +548,17 @@ function deckSettings(deck) {
       copy.notes = deck.notes;
       state.decks.push(copy);
       selectDeck(copy.id);
+      save();
       dialog.close();
     }), button('Delete deck', () => {
       openDialog('Delete ' + deck.name + '?', element('div', { class: 'dialog-form' },
-        element('p', {}, 'This permanently removes the deck from this browser.'),
+        element('p', {}, 'This permanently removes the deck from this profile.'),
         element('div', { class: 'dialog-actions' }, button('Cancel', () => deckSettings(deck)),
           button('Delete deck', () => {
             state.decks = state.decks.filter(item => item.id !== deck.id);
             if (!state.decks.length) state.decks.push(newDeck());
-            state.active = state.decks[0].id;
-            selectDeck(state.active);
-            if (searchParams && byId('format-filter').checked) startSearch();
+            selectDeck(state.decks[0].id);
+            save();
             dialog.close();
           }, 'button danger'))));
     }, 'button danger'));
@@ -496,6 +580,7 @@ function deckSettings(deck) {
       state.decks.push(created);
       view = 'List';
       selectDeck(created.id);
+      save();
     }
     dialog.close();
   });
@@ -610,10 +695,34 @@ byId('new-deck').addEventListener('click', () => deckSettings());
 byId('settings').addEventListener('click', () => deckSettings(currentDeck()));
 byId('import').addEventListener('click', showImport);
 byId('export').addEventListener('click', showExport);
-byId('retry-load').addEventListener('click', openLibrary);
+byId('profile-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  const input = byId('profile-name');
+  const submit = event.currentTarget.querySelector('button');
+  const name = input.value.trim();
+  if (!name) return;
+  submit.disabled = true;
+  try {
+    const profile = await requestLibrary('/profiles', 'POST', { name });
+    input.value = '';
+    await openLibrary(profile);
+  } catch (error) {
+    byId('startup-status').textContent = error.message;
+  } finally {
+    submit.disabled = false;
+  }
+});
+byId('switch-profile').addEventListener('click', () => {
+  if (library.hasUnsavedChanges) {
+    if (library.saving) byId('save-status').textContent = 'Saving changes. Try switching again in a moment.';
+    return;
+  }
+  openProfiles();
+});
+byId('retry-load').addEventListener('click', () => retryLoad());
+byId('choose-another-profile').addEventListener('click', () => openProfiles());
 byId('retry-save').addEventListener('click', () => library.flush());
 window.addEventListener('beforeunload', event => {
-  if (library.hasUnsavedChanges) event.preventDefault();
+  if (library?.hasUnsavedChanges) event.preventDefault();
 });
-renderSuggestions();
-openLibrary();
+openProfiles(true);
