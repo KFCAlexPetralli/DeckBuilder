@@ -7,6 +7,8 @@ import { DeckLibraryClient, requestLibrary, includeBackups } from './library-cli
 const byId = id => document.getElementById(id);
 const dialog = byId('dialog');
 const serverScryfall = byId('server-scryfall');
+const visualCardSize = byId('visual-card-size');
+const visualCardSizePreference = 'moxlocal.visual.card-size';
 const thumbnailPreference = 'moxlocal.visual.server-thumbnails';
 let library;
 let retryLoad;
@@ -248,6 +250,7 @@ function render() {
     return control;
   }));
   refreshSearchFilters();
+  byId('visual-card-size-control').hidden = view !== 'Visual';
   byId('export').disabled = deck.entries.length === 0;
   byId('copy-main').disabled = !summary.counts.main;
   if (view === 'Notes') {
@@ -1215,5 +1218,26 @@ serverScryfall.addEventListener('change', () => {
   warmedPreviews = '';
   render();
   if (searchCards.length) renderSearchCards();
+});
+function updateVisualCardSize() {
+  byId('deck-pane').style.setProperty('--visual-card-size', visualCardSize.value + 'px');
+}
+
+try {
+  const stored = Number(localStorage.getItem(visualCardSizePreference));
+  if (stored >= Number(visualCardSize.min) && stored <= Number(visualCardSize.max)) {
+    visualCardSize.value = String(stored);
+  }
+} catch {
+  // Use the default card size when browser storage is unavailable.
+}
+updateVisualCardSize();
+visualCardSize.addEventListener('input', updateVisualCardSize);
+visualCardSize.addEventListener('change', () => {
+  try {
+    localStorage.setItem(visualCardSizePreference, visualCardSize.value);
+  } catch {
+    // The current view still uses the chosen size.
+  }
 });
 openProfiles(true);
